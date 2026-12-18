@@ -4,6 +4,7 @@ import type { ContextModeId, DesktopApp } from '../types/winpulse';
 interface TrayModesViewProps {
   cpuPct: number;
   ramPct: number;
+  ramAlertPct: number;
   ramAlertActive: boolean;
   simulateRamSpike: boolean;
   onToggleRamSpike: () => void;
@@ -46,6 +47,7 @@ const MODE_CARDS: {
 export function TrayModesView({
   cpuPct,
   ramPct,
+  ramAlertPct,
   ramAlertActive,
   simulateRamSpike,
   onToggleRamSpike,
@@ -110,7 +112,8 @@ export function TrayModesView({
             <div>
               <h3 className="text-xs font-semibold text-white">Smart RAM Hog Alert Threshold</h3>
               <p className="mt-0.5 text-xs text-slate-400">
-                Tray icon accent shifts to amber (#FBBF24) when RAM stays above 85% for 30s.
+                Tray icon accent shifts to amber (#FBBF24) when RAM stays above {ramAlertPct}% for
+                30s.
               </p>
             </div>
             <button
@@ -122,7 +125,7 @@ export function TrayModesView({
                   : 'border-white/[0.1] bg-[#222630] text-slate-200 hover:text-white'
               }`}
             >
-              {simulateRamSpike ? 'Clear RAM Spike' : 'Trigger >85% Alert'}
+              {simulateRamSpike ? 'Clear RAM Spike' : `Trigger >${ramAlertPct}% Alert`}
             </button>
           </div>
         </div>
@@ -209,7 +212,7 @@ export function TrayModesView({
               <div className="mt-3 rounded border border-[#FBBF24]/40 bg-[#FBBF24]/10 p-2.5 text-xs">
                 <div className="flex items-center gap-1.5 font-semibold text-[#FBBF24]">
                   <AlertTriangle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                  <span>RAM above 85%</span>
+                  <span>RAM above {ramAlertPct}%</span>
                 </div>
                 <p className="mt-0.5 text-[11px] text-[#FDE68A]">
                   Top hog: {topHogApp.displayName} ({topHogApp.ramMb.toFixed(0)} MB)

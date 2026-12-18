@@ -29,15 +29,27 @@ import type {
 interface CockpitViewProps {
   cpuPct: number;
   perCoreCpu: number[];
+  perCoreFreqGhz: number[];
+  perCorePeakFreqGhz: number[];
   cpuHistory: number[];
   ramUsedGb: number;
   ramTotalGb: number;
   ramPct: number;
   diskReadMbS: number;
   diskWriteMbS: number;
+  diskFreeGb: number;
+  cpuAlertPct: number;
+  ramAlertPct: number;
+  lowDiskAlertGb: number;
+  cpuAlertActive: boolean;
   ramAlertActive: boolean;
+  diskAlertActive: boolean;
   simulateRamSpike: boolean;
   onToggleRamSpike: () => void;
+  simulateLowDisk: boolean;
+  onToggleLowDisk: () => void;
+  msixPackagedMode: boolean;
+  onOpenSettings: () => void;
   contextMode: ContextModeId;
   onApplyContextMode: (mode: ContextModeId) => void;
   onQuickAction: (action: 'flush_dns' | 'restart_explorer' | 'clear_clipboard') => void;
@@ -96,15 +108,27 @@ function Sparkline({ values }: { values: number[] }) {
 export function CockpitView({
   cpuPct,
   perCoreCpu,
+  perCoreFreqGhz,
+  perCorePeakFreqGhz,
   cpuHistory,
   ramUsedGb,
   ramTotalGb,
   ramPct,
   diskReadMbS,
   diskWriteMbS,
+  diskFreeGb,
+  cpuAlertPct,
+  ramAlertPct,
+  lowDiskAlertGb,
+  cpuAlertActive,
   ramAlertActive,
+  diskAlertActive,
   simulateRamSpike,
   onToggleRamSpike,
+  simulateLowDisk,
+  onToggleLowDisk,
+  msixPackagedMode,
+  onOpenSettings,
   contextMode,
   onApplyContextMode,
   onQuickAction,
@@ -128,6 +152,7 @@ export function CockpitView({
   const [searchQuery, setSearchQuery] = useState('');
   const [sortBy, setSortBy] = useState<SortKey>('ram');
   const [expandedTargets, setExpandedTargets] = useState<Record<string, boolean>>({});
+  const [coresExpanded, setCoresExpanded] = useState(false);
   const [showCleanModal, setShowCleanModal] = useState(false);
   const [skipRunningBrowsers, setSkipRunningBrowsers] = useState(false);
   const [recycleDoubleConfirmed, setRecycleDoubleConfirmed] = useState(false);
@@ -197,60 +222,158 @@ export function CockpitView({
             <div>
               <h1 className="text-base font-semibold text-white">System Overview</h1>
               <p className="text-xs text-slate-400">
-                1.5s polling · Standard user (asInvoker) · Lifetime freed{' '}
+                1.5s polling ·{' '}
+                {msixPackagedMode ? 'MSIX Packaged (StartupTask)' : 'Standard user (asInvoker)'} ·
+                Lifetime freed{' '}
                 <span className="font-mono tabular-nums text-[#60CDFF]">
                   {formatSize(lifetimeFreedMb)}
                 </span>
               </p>
             </div>
-            <button
-              type="button"
-              onClick={onToggleRamSpike}
-              className={`rounded-md border px-3 py-1.5 text-xs font-medium whitespace-nowrap transition-colors duration-150 ${
-                simulateRamSpike
-                  ? 'border-[#FBBF24]/50 bg-[#FBBF24]/15 text-[#FBBF24]'
-                  : 'border-white/[0.1] bg-[#222630] text-slate-300 hover:text-white'
-              }`}
-            >
-              {simulateRamSpike ? 'Reset Workload' : 'Simulate High RAM (>85%)'}
-            </button>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={onToggleRamSpike}
+                className={`rounded-md border px-2.5 py-1.5 text-xs font-medium whitespace-nowrap transition-colors duration-150 ${
+                  simulateRamSpike
+                    ? 'border-[#FBBF24]/50 bg-[#FBBF24]/15 text-[#FBBF24]'
+                    : 'border-white/[0.1] bg-[#222630] text-slate-300 hover:text-white'
+                }`}
+              >
+                {simulateRamSpike ? 'Reset Workload' : `Test >${ramAlertPct}% RAM`}
+              </button>
+              <button
+                type="button"
+                onClick={onToggleLowDisk}
+                className={`rounded-md border px-2.5 py-1.5 text-xs font-medium whitespace-nowrap transition-colors duration-150 ${
+                  simulateLowDisk
+                    ? 'border-[#FBBF24]/50 bg-[#FBBF24]/15 text-[#FBBF24]'
+                    : 'border-white/[0.1] bg-[#222630] text-slate-300 hover:text-white'
+                }`}
+              >
+                {simulateLowDisk ? 'Reset Disk' : `Test <${lowDiskAlertGb} GB Disk`}
+              </button>
+            </div>
           </div>
 
+          {(cpuAlertActive || ramAlertActive || diskAlertActive) && (
+            <div className="mt-3.5 flex flex-wrap items-center justify-between gap-2 rounded-md border border-[#FBBF24]/35 bg-[#FBBF24]/10 px-3 py-2 text-xs text-[#FDE68A]">
+              <div className="flex items-center gap-2">
+                <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-[#FBBF24]" aria-hidden="true" />
+                <span>
+                  Threshold alert:{' '}
+                  {[
+                    cpuAlertActive ? `CPU >= ${cpuAlertPct}%` : null,
+                    ramAlertActive ? `RAM >= ${ramAlertPct}%` : null,
+                    diskAlertActive ? `C:\\ free <= ${lowDiskAlertGb} GB` : null,
+                  ]
+                    .filter(Boolean)
+                    .join(' · ')}
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={onOpenSettings}
+                className="font-medium text-[#60CDFF] hover:underline"
+              >
+                Adjust thresholds
+              </button>
+            </div>
+          )}
+
           <div className="mt-4 grid grid-cols-1 gap-5 sm:grid-cols-2">
-            {/* CPU + Per-Core Bars */}
+            {/* CPU + Collapsible Per-Core Accordion */}
             <div>
               <div className="flex items-baseline justify-between text-xs">
                 <span className="font-medium text-slate-300">CPU Utilization (8 Cores)</span>
-                <span className="font-mono text-sm font-semibold tabular-nums text-white">
+                <span
+                  className={`font-mono text-sm font-semibold tabular-nums ${
+                    cpuAlertActive ? 'text-[#FBBF24]' : 'text-white'
+                  }`}
+                >
                   {cpuPct.toFixed(0)}%
                 </span>
               </div>
               <div className="mt-2 h-2 w-full overflow-hidden rounded-full bg-[#111318]">
                 <div
-                  className="h-full rounded-full bg-[#60CDFF] transition-all duration-300"
+                  className={`h-full rounded-full transition-all duration-300 ${
+                    cpuAlertActive ? 'bg-[#FBBF24]' : 'bg-[#60CDFF]'
+                  }`}
                   style={{ width: `${Math.min(100, cpuPct)}%` }}
                 />
               </div>
 
-              <div className="mt-3 grid grid-cols-8 gap-1.5">
-                {perCoreCpu.map((val, idx) => (
-                  <div key={idx} className="space-y-1">
-                    <div className="flex h-7 items-end overflow-hidden rounded-sm bg-[#111318]">
-                      <div
-                        className="w-full bg-[#60CDFF]/80 transition-all duration-300"
-                        style={{ height: `${Math.min(100, Math.max(8, val))}%` }}
-                      />
-                    </div>
-                    <p className="text-center font-mono text-[10px] tabular-nums text-slate-500">
-                      C{idx}
-                    </p>
-                  </div>
-                ))}
+              <div className="mt-2.5 flex items-center justify-between">
+                <span className="text-xs text-slate-500">
+                  30s history · Peak{' '}
+                  <span className="font-mono tabular-nums text-slate-300">
+                    {Math.max(...perCorePeakFreqGhz, 3.4).toFixed(2)} GHz
+                  </span>
+                </span>
+                <Sparkline values={cpuHistory} />
               </div>
 
-              <div className="mt-2.5 flex items-center justify-between">
-                <span className="text-xs text-slate-500">30s CPU history</span>
-                <Sparkline values={cpuHistory} />
+              {/* Expandable / Collapsible Individual Core Telemetry Accordion */}
+              <div className="mt-3 rounded-md border border-white/[0.07] bg-[#13161C]">
+                <button
+                  type="button"
+                  aria-expanded={coresExpanded}
+                  onClick={() => setCoresExpanded((prev) => !prev)}
+                  className="flex w-full items-center justify-between gap-2 px-3 py-2 text-left text-xs transition-colors hover:bg-white/[0.03] focus-visible:outline-2 focus-visible:outline-[#60CDFF]"
+                >
+                  <span className="inline-flex items-center gap-1.5 font-medium text-slate-200">
+                    {coresExpanded ? (
+                      <ChevronDown className="h-3.5 w-3.5 text-[#60CDFF]" aria-hidden="true" />
+                    ) : (
+                      <ChevronRight className="h-3.5 w-3.5 text-slate-400" aria-hidden="true" />
+                    )}
+                    <span>Per-Core Load &amp; Clock Stats</span>
+                  </span>
+                  <span className="font-mono text-[11px] tabular-nums text-slate-400">
+                    Avg {(perCoreFreqGhz.reduce((s, f) => s + f, 0) / Math.max(1, perCoreFreqGhz.length)).toFixed(2)} GHz · Peak {Math.max(...perCorePeakFreqGhz, 3.4).toFixed(2)} GHz
+                  </span>
+                </button>
+
+                {coresExpanded && (
+                  <div className="space-y-2 border-t border-white/[0.06] px-3 py-2.5">
+                    {perCoreCpu.map((val, idx) => {
+                      const freq = perCoreFreqGhz[idx] ?? 3.4;
+                      const peak = perCorePeakFreqGhz[idx] ?? freq;
+                      const highCore = val >= 80;
+                      return (
+                        <div key={idx} className="grid grid-cols-12 items-center gap-2 text-[11px]">
+                          <span className="col-span-2 font-mono font-medium text-slate-400">
+                            Core {idx}
+                          </span>
+                          <div className="col-span-4 h-1.5 overflow-hidden rounded-full bg-[#1C2029]">
+                            <div
+                              className={`h-full rounded-full transition-all duration-300 ${
+                                highCore ? 'bg-[#FBBF24]' : 'bg-[#60CDFF]'
+                              }`}
+                              style={{ width: `${Math.min(100, Math.max(4, val))}%` }}
+                            />
+                          </div>
+                          <span
+                            className={`col-span-2 text-right font-mono tabular-nums ${
+                              highCore ? 'text-[#FBBF24]' : 'text-slate-200'
+                            }`}
+                          >
+                            {val.toFixed(0)}%
+                          </span>
+                          <span className="col-span-4 text-right font-mono tabular-nums text-slate-400">
+                            {freq.toFixed(2)} / <span className="text-slate-200">{peak.toFixed(2)} GHz</span>
+                          </span>
+                        </div>
+                      );
+                    })}
+                    <div className="flex items-center justify-between border-t border-white/[0.05] pt-2 text-[11px] text-slate-500">
+                      <span>Base Clock: 3.40 GHz</span>
+                      <span className="font-mono tabular-nums">
+                        Live / Peak GHz per logical core
+                      </span>
+                    </div>
+                  </div>
+                )}
               </div>
             </div>
 
@@ -289,11 +412,28 @@ export function CockpitView({
               <div className="mt-4 rounded-md border border-white/[0.06] bg-[#13161C] px-3 py-2.5">
                 <div className="flex items-center justify-between text-xs">
                   <span className="inline-flex items-center gap-1.5 font-medium text-slate-300">
-                    <HardDrive className="h-3.5 w-3.5 text-[#60CDFF]" aria-hidden="true" />
+                    <HardDrive
+                      className={`h-3.5 w-3.5 ${
+                        diskAlertActive ? 'text-[#FBBF24]' : 'text-[#60CDFF]'
+                      }`}
+                      aria-hidden="true"
+                    />
                     NVMe Disk I/O
                   </span>
                   <span className="font-mono text-xs tabular-nums text-slate-200">
                     {diskReadMbS.toFixed(1)} MB/s R · {diskWriteMbS.toFixed(1)} MB/s W
+                  </span>
+                </div>
+                <div className="mt-1.5 flex items-center justify-between border-t border-white/[0.05] pt-1.5 text-[11px]">
+                  <span className="text-slate-400">
+                    C:\ Free Space (alert &le; {lowDiskAlertGb.toFixed(0)} GB)
+                  </span>
+                  <span
+                    className={`font-mono font-semibold tabular-nums ${
+                      diskAlertActive ? 'text-[#FBBF24]' : 'text-slate-200'
+                    }`}
+                  >
+                    {diskFreeGb.toFixed(1)} GB
                   </span>
                 </div>
               </div>
@@ -369,10 +509,10 @@ export function CockpitView({
       </section>
 
       {/* Split Utility Cockpit: Left = Scan-First Cleaner with Expandable File Trees, Right = Grouped Active App Manager */}
-      <section className="grid h-[653.047px] grid-cols-1 items-start gap-5 lg:grid-cols-12">
+      <section className="grid grid-cols-1 gap-5 lg:grid-cols-12 lg:items-stretch">
         {/* Left Pane: Scan-to-Clean */}
-        <div className="h-[653.047px] rounded-lg border border-white/[0.08] bg-[#1A1D24] p-5 lg:col-span-5">
-          <div className="flex items-center justify-between gap-4 border-b border-white/[0.06] pb-3.5">
+        <div className="flex flex-col rounded-lg border border-white/[0.08] bg-[#1A1D24] p-5 lg:col-span-5 lg:h-[660px]">
+          <div className="flex shrink-0 items-center justify-between gap-4 border-b border-white/[0.06] pb-3.5">
             <div>
               <h2 className="text-base font-semibold text-white">Scan-to-Clean Storage</h2>
               <p className="text-xs text-slate-400">
@@ -381,7 +521,7 @@ export function CockpitView({
             </div>
           </div>
 
-          <div className="mt-3 max-h-[380px] divide-y divide-white/[0.05] overflow-y-auto pr-1">
+          <div className="mt-3 min-h-0 flex-1 divide-y divide-white/[0.05] overflow-y-auto pr-1">
             {targets.map((target) => {
               const browserRunning = Boolean(
                 target.browserExe && runningExes.has(target.browserExe.toLowerCase())
@@ -479,7 +619,7 @@ export function CockpitView({
           </div>
 
           {/* Scan Summary & Running Browser Guard */}
-          <div className="mt-4 rounded-md border border-white/[0.07] bg-[#13161C] p-3.5">
+          <div className="mt-4 shrink-0 rounded-md border border-white/[0.07] bg-[#13161C] p-3.5">
             {!scanReport && !lastCleanSummary && (
               <p className="text-xs text-slate-400">
                 Select targets above and run <strong className="text-slate-200">Scan System</strong>{' '}
@@ -530,7 +670,7 @@ export function CockpitView({
             )}
           </div>
 
-          <div className="mt-4 flex items-center gap-3">
+          <div className="mt-4 flex shrink-0 items-center gap-3">
             <button
               type="button"
               onClick={onScanSystem}
@@ -551,8 +691,8 @@ export function CockpitView({
         </div>
 
         {/* Right Pane: Grouped Active App Manager */}
-        <div className="rounded-lg border border-white/[0.08] bg-[#1A1D24] p-5 lg:col-span-7">
-          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/[0.06] pb-3.5">
+        <div className="flex flex-col rounded-lg border border-white/[0.08] bg-[#1A1D24] p-5 lg:col-span-7 lg:h-[660px]">
+          <div className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-white/[0.06] pb-3.5">
             <div>
               <h2 className="text-base font-semibold text-white">Active App Manager</h2>
               <p className="text-xs text-slate-400">
@@ -581,7 +721,7 @@ export function CockpitView({
             </div>
           </div>
 
-          <div className="mt-3.5 flex flex-wrap items-center justify-between gap-3">
+          <div className="mt-3.5 flex shrink-0 flex-wrap items-center justify-between gap-3">
             <div className="relative min-w-[220px] flex-1">
               <Search
                 className="pointer-events-none absolute top-1/2 left-3 h-3.5 w-3.5 -translate-y-1/2 text-slate-500"
@@ -620,7 +760,7 @@ export function CockpitView({
             </div>
           </div>
 
-          <div className="mt-3 max-h-[455px] divide-y divide-white/[0.05] overflow-y-auto pr-1">
+          <div className="mt-3 min-h-0 flex-1 divide-y divide-white/[0.05] overflow-y-auto pr-1">
             {filteredApps.length === 0 ? (
               <div className="py-12 text-center">
                 <p className="text-sm text-slate-300">No matching desktop applications</p>

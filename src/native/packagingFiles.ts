@@ -5,13 +5,17 @@ export const PACKAGING_AND_TEST_FILES: NativeFile[] = [
     path: 'tests/test_safety_filter.py',
     category: 'Tests',
     description:
-      'Automated pytest suite verifying self-PID shields, ApplicationFrameHost.exe protection, multi-process RAM grouping, dev cache discovery, Local State parsing, and atomic settings.',
+      'Automated pytest suite covering self-PID & ApplicationFrameHost shields, multi-process RAM grouping, dev cache discovery, QTreeWidget scan models, MSIX GetCurrentPackageFullName detection, and alert threshold persistence.',
     language: 'python',
     content: `import json
 from pathlib import Path
+from types import SimpleNamespace
 
+from winpulse import os_hooks
+from winpulse.cleaner_worker import ScanTargetReport
 from winpulse.safety_filter import (
     RawWindowEntry,
+    build_scan_tree_model,
     discover_chromium_cache_paths,
     discover_dev_cache_paths,
     group_processes_by_app,
@@ -36,11 +40,11 @@ def test_self_and_application_frame_host_protected() -> None:
 
 def test_multi_process_grouping_sums_ram_and_excludes_system() -> None:
     raw = [
-        RawWindowEntry(hwnd=101, pid=10, exe_name="chrome.exe", exe_path=r"C:\Chrome\chrome.exe", title="Docs - Google Chrome", ram_mb=220.0),
-        RawWindowEntry(hwnd=102, pid=11, exe_name="chrome.exe", exe_path=r"C:\Chrome\chrome.exe", title="Mail - Google Chrome", ram_mb=180.0),
-        RawWindowEntry(hwnd=103, pid=20, exe_name="ApplicationFrameHost.exe", exe_path=r"C:\Windows\System32\ApplicationFrameHost.exe", title="Host", ram_mb=40.0),
+        RawWindowEntry(hwnd=101, pid=10, exe_name="chrome.exe", exe_path=r"C:\\Chrome\\chrome.exe", title="Docs - Google Chrome", ram_mb=220.0),
+        RawWindowEntry(hwnd=102, pid=11, exe_name="chrome.exe", exe_path=r"C:\\Chrome\\chrome.exe", title="Mail - Google Chrome", ram_mb=180.0),
+        RawWindowEntry(hwnd=103, pid=20, exe_name="ApplicationFrameHost.exe", exe_path=r"C:\\Windows\\System32\\ApplicationFrameHost.exe", title="Host", ram_mb=40.0),
     ]
-    ram_map = {r"c:\chrome\chrome.exe": ([10, 11, 12, 13], 1125.4)}
+    ram_map = {r"c:\\chrome\\chrome.exe": ([10, 11, 12, 13], 1125.4)}
     grouped = group_processes_by_app(raw, ram_map, self_pid=999)
 
     assert len(grouped) == 1
@@ -82,14 +86,71 @@ def test_dev_cache_discovery_targets_only_safe_caches(tmp_path: Path) -> None:
     assert "src" not in cache_names
 
 
-def test_settings_store_atomic_roundtrip_and_corruption_recovery(tmp_path: Path) -> None:
+def test_scan_tree_model_builds_parent_and_child_nodes() -> None:
+    reports = [
+        ScanTargetReport(
+            target_id="chrome",
+            label="Google Chrome Caches",
+            requires_admin=False,
+            estimated_bytes=52428800,
+            file_count=310,
+            reparse_skipped=1,
+            blocked_by_running_browser=True,
+            paths=[r"C:\\Users\\Alex\\AppData\\Local\\Google\\Chrome\\User Data\\Default\\Cache\\Cache_Data"],
+        )
+    ]
+    nodes = build_scan_tree_model(reports)
+    assert len(nodes) == 1
+    assert nodes[0].size_mb == 50.0
+    assert "Blocked (browser running)" in nodes[0].status_note
+    assert "1 reparse skipped" in nodes[0].status_note
+    assert any(c.status == "blocked" for c in nodes[0].children)
+    assert any(c.status == "reparse_skipped" for c in nodes[0].children)
+
+
+def test_msix_identity_detection_unpackaged_and_packaged(monkeypatch) -> None:
+    # Unpackaged (non-Windows or APPMODEL_ERROR_NO_PACKAGE)
+    monkeypatch.setattr(os_hooks.os, "name", "posix")
+    info_unpackaged = os_hooks.get_msix_identity()
+    assert info_unpackaged.is_packaged is False
+    assert info_unpackaged.startup_mechanism == "HKCU Run Registry"
+
+    # Simulated packaged MSIX Windows runtime
+    def fake_get_pkg(length_ptr, buf):
+        if buf is None:
+            length_ptr._obj.value = 32
+            return 122  # ERROR_INSUFFICIENT_BUFFER
+        buf.value = "WinPulse.Desktop_1.2.0.0_x64__abc123"
+        return 0
+
+    fake_kernel32 = SimpleNamespace(GetCurrentPackageFullName=fake_get_pkg)
+    fake_windll = SimpleNamespace(kernel32=fake_kernel32)
+    monkeypatch.setattr(os_hooks.os, "name", "nt")
+    monkeypatch.setattr(os_hooks.ctypes, "windll", fake_windll, raising=False)
+
+    info_packaged = os_hooks.get_msix_identity()
+    assert info_packaged.is_packaged is True
+    assert info_packaged.startup_mechanism == "MSIX StartupTask"
+    assert "WinPulse.Desktop" in info_packaged.package_full_name
+
+
+def test_settings_store_thresholds_roundtrip_and_corruption_recovery(tmp_path: Path) -> None:
     store = SettingsStore(config_dir=tmp_path)
-    cfg = WinPulseSettings(clean_prefetch=False, lifetime_freed_bytes=123456)
+    cfg = WinPulseSettings(
+        clean_prefetch=False,
+        lifetime_freed_bytes=123456,
+        cpu_alert_threshold_pct=92,
+        ram_alert_threshold_pct=88,
+        low_disk_alert_gb=25.5,
+    )
     store.save(cfg)
 
     loaded = store.load()
     assert loaded.lifetime_freed_bytes == 123456
     assert loaded.clean_prefetch is False
+    assert loaded.cpu_alert_threshold_pct == 92
+    assert loaded.ram_alert_threshold_pct == 88
+    assert loaded.low_disk_alert_gb == 25.5
 
     store.settings_path.write_text("{corrupt json", encoding="utf-8")
     recovered = store.load()
@@ -117,7 +178,7 @@ pytest==8.3.2
     language: 'xml',
     content: `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
-  <assemblyIdentity version="1.1.0.0" processorArchitecture="amd64" name="WinPulse.Desktop" type="win32"/>
+  <assemblyIdentity version="1.2.0.0" processorArchitecture="amd64" name="WinPulse.Desktop" type="win32"/>
   <description>WinPulse System Monitor and PC Cleaner</description>
   <trustInfo xmlns="urn:schemas-microsoft-com:asm.v3">
     <security>
@@ -242,7 +303,7 @@ python -m winpulse.main
 \`\`\`
 
 ## Packaging Options
-1. **Full MSIX (\`.msix\`)**: Run \`powershell -ExecutionPolicy Bypass -File packaging\\build_msix.ps1\` to pack \`dist\\WinPulse_1.1.0_x64.msix\` with \`runFullTrust\` and \`StartupTask\` identity.
+1. **Full MSIX (\`.msix\`)**: Run \`powershell -ExecutionPolicy Bypass -File packaging\\build_msix.ps1\` to pack \`dist\\WinPulse_1.2.0_x64.msix\` with \`runFullTrust\` and \`StartupTask\` identity.
 2. **Inno Setup + Packaged with External Location**: Compile \`packaging\\winpulse_setup.iss\` with Inno Setup, then run \`packaging\\register_external_location.ps1\` to attach sparse Windows 11 package identity to the unpacked install.
 
 ## Bundling Fonts (SIL OFL 1.1)

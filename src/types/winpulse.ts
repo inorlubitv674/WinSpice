@@ -65,3 +65,9 @@ export interface ScanReport {
   blockedBrowsers: string[];
   requiresAdminClean: boolean;
 }
+
+export interface AlertThresholds {
+  cpuAlertPct: number;
+  ramAlertPct: number;
+  lowDiskAlertGb: number;
+}

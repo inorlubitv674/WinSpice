@@ -8,7 +8,7 @@ export const UI_PYTHON_FILES: NativeFile[] = [
     language: 'python',
     content: `FLUENT_DARK_QSS = """
 QMainWindow, QWidget#RootCanvas {
-    background-color: #111318;
+    background-color: #000000;
     color: #F1F5F9;
     font-family: "DM Sans", "Segoe UI Variable", "Segoe UI", sans-serif;
     font-size: 13px;
@@ -64,18 +64,27 @@ QPushButton#DangerButton {
     border: 1px solid rgba(248, 113, 113, 0.35);
 }
 
-QLineEdit, QComboBox, QPlainTextEdit {
+QLineEdit, QComboBox, QPlainTextEdit, QSpinBox, QDoubleSpinBox {
     background-color: #13161C;
     color: #F1F5F9;
     border: 1px solid rgba(255, 255, 255, 0.10);
     border-radius: 6px;
-    padding: 6px 10px;
+    padding: 5px 10px;
 }
 
-QListWidget {
+QListWidget, QTreeWidget {
     background-color: #13161C;
     border: 1px solid rgba(255, 255, 255, 0.06);
     border-radius: 8px;
+}
+
+QHeaderView::section {
+    background-color: #1A1D24;
+    color: #94A3B8;
+    border: none;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+    padding: 4px 8px;
+    font-size: 11px;
 }
 
 QProgressBar {
@@ -227,7 +236,7 @@ class WinPulseTrayController:
     path: 'winpulse/ui_dashboard.py',
     category: 'UI & Tray',
     description:
-      'Main PyQt6 Split Utility Cockpit with per-row End Task/Force Kill buttons, Context Modes, 30s RAM-hog alert, Audit Log viewer tab, and expanded system/dev cleaner targets.',
+      'Main PyQt6 Split Cockpit with collapsible per-core CPU + peak frequency accordion, QTreeWidget scan preview, configurable CPU/RAM/Low-Disk alert thresholds, MSIX runtime identity, and Audit Log tab.',
     language: 'python',
     content: `from __future__ import annotations
 
@@ -242,6 +251,8 @@ from PyQt6.QtCore import Qt, QThread, pyqtSignal
 from PyQt6.QtWidgets import (
     QCheckBox,
     QComboBox,
+    QDoubleSpinBox,
+    QFormLayout,
     QFrame,
     QHBoxLayout,
     QLabel,
@@ -254,7 +265,10 @@ from PyQt6.QtWidgets import (
     QProgressBar,
     QPushButton,
     QScrollArea,
+    QSpinBox,
     QStackedWidget,
+    QTreeWidget,
+    QTreeWidgetItem,
     QVBoxLayout,
     QWidget,
 )
@@ -264,6 +278,7 @@ from winpulse.os_hooks import (
     apply_windows_backdrop,
     enumerate_grouped_apps,
     force_terminate_app,
+    get_msix_identity,
     graceful_close_app,
     is_admin,
     launch_elevated_worker,
@@ -271,12 +286,12 @@ from winpulse.os_hooks import (
     run_quick_action,
     set_startup_enabled,
 )
-from winpulse.safety_filter import GroupedDesktopApp
+from winpulse.safety_filter import GroupedDesktopApp, build_scan_tree_model
 from winpulse.settings_store import SettingsStore, get_appdata_dir, get_audit_logger
 
 
 class TelemetryWorker(QThread):
-    snapshot_ready = pyqtSignal(float, float, float, float, list, list, float, float)
+    snapshot_ready = pyqtSignal(float, float, float, float, list, list, list, float, float, float)
 
     def __init__(self, get_whitelist) -> None:
         super().__init__()
@@ -289,9 +304,18 @@ class TelemetryWorker(QThread):
         while self._running:
             cpu = psutil.cpu_percent(interval=None)
             per_core = psutil.cpu_percent(interval=None, percpu=True)
+            try:
+                freqs = [round((f.current or 3400.0) / 1000.0, 2) for f in (psutil.cpu_freq(percpu=True) or [])]
+            except Exception:
+                freqs = []
             vm = psutil.virtual_memory()
             used_gb = (vm.total - vm.available) / (1024 ** 3)
             total_gb = vm.total / (1024 ** 3)
+            try:
+                drive_root = os.path.join(os.environ.get("SystemDrive", "C:"), os.sep)
+                disk_free_gb = psutil.disk_usage(drive_root).free / (1024 ** 3)
+            except Exception:
+                disk_free_gb = 100.0
 
             now = time.monotonic()
             io = psutil.disk_io_counters()
@@ -305,7 +329,9 @@ class TelemetryWorker(QThread):
             self._prev_ts = now
 
             apps = enumerate_grouped_apps(self._get_whitelist())
-            self.snapshot_ready.emit(cpu, vm.percent, used_gb, total_gb, apps, per_core, read_mb_s, write_mb_s)
+            self.snapshot_ready.emit(
+                cpu, vm.percent, used_gb, total_gb, apps, per_core, freqs, read_mb_s, write_mb_s, disk_free_gb
+            )
             self.msleep(1500)
 
     def stop(self) -> None:
@@ -385,15 +411,18 @@ class WinPulseDashboard(QMainWindow):
     def __init__(self) -> None:
         super().__init__()
         self.setWindowTitle("WinPulse")
-        self.resize(1240, 780)
+        self.resize(1280, 820)
         self.store = SettingsStore()
         self.settings = self.store.load()
         self.logger = get_audit_logger()
+        self.identity = get_msix_identity()
         self.latest_apps: list[GroupedDesktopApp] = []
         self.awaiting_force_keys: set[str] = set()
         self.last_scan_reports: list[ScanTargetReport] = []
         self.high_ram_since: float | None = None
         self.ram_alert_active = False
+        self.core_peak_ghz: list[float] = []
+        self.core_widgets: list[tuple[QProgressBar, QLabel]] = []
         self.active_workers: list[QThread] = []
 
         root = QWidget()
@@ -410,7 +439,7 @@ class WinPulseDashboard(QMainWindow):
         nav_bar.addStretch()
 
         self.stack = QStackedWidget()
-        for idx, title in enumerate(["Cockpit", "Safeguards", "Startup", "Audit Log"]):
+        for idx, title in enumerate(["Cockpit", "Safeguards", "Startup & Alerts", "Audit Log"]):
             btn = QPushButton(title)
             btn.clicked.connect(lambda _=False, i=idx: self._switch_tab(i))
             nav_bar.addWidget(btn)
@@ -442,17 +471,36 @@ class WinPulseDashboard(QMainWindow):
         overview = QFrame()
         overview.setObjectName("PanelCard")
         ov_layout = QVBoxLayout(overview)
-        self.cpu_label = QLabel("CPU Usage: 0% · Cores: --")
+        self.cpu_label = QLabel("CPU Usage: 0%")
         self.cpu_bar = QProgressBar()
         self.ram_label = QLabel("RAM Usage: 0.0 / 0.0 GB")
         self.ram_bar = QProgressBar()
         self.disk_label = QLabel("Disk I/O: 0.0 MB/s read · 0.0 MB/s write")
         self.disk_label.setObjectName("MetricMono")
+        self.threshold_alert_label = QLabel("")
+        self.threshold_alert_label.setStyleSheet("color: #FBBF24; font-weight: 600;")
+        self.threshold_alert_label.setVisible(False)
+
         ov_layout.addWidget(self.cpu_label)
         ov_layout.addWidget(self.cpu_bar)
+
+        # Collapsible Per-Core CPU + Peak Frequency Accordion
+        self.cores_toggle_btn = QPushButton("▸ Per-Core Load & Peak Clock Stats")
+        self.cores_toggle_btn.setCheckable(True)
+        self.cores_toggle_btn.toggled.connect(self._toggle_cores_panel)
+        ov_layout.addWidget(self.cores_toggle_btn)
+
+        self.cores_container = QWidget()
+        self.cores_layout = QVBoxLayout(self.cores_container)
+        self.cores_layout.setContentsMargins(6, 4, 6, 4)
+        self.cores_layout.setSpacing(4)
+        self.cores_container.setVisible(False)
+        ov_layout.addWidget(self.cores_container)
+
         ov_layout.addWidget(self.ram_label)
         ov_layout.addWidget(self.ram_bar)
         ov_layout.addWidget(self.disk_label)
+        ov_layout.addWidget(self.threshold_alert_label)
 
         qa_row = QHBoxLayout()
         for act_id, label in [
@@ -515,9 +563,16 @@ class WinPulseDashboard(QMainWindow):
         for box in self.target_checks.values():
             chk_layout.addWidget(box)
         scroll.setWidget(chk_container)
-        cl_layout.addWidget(scroll)
+        cl_layout.addWidget(scroll, 1)
 
-        self.scan_summary = QLabel("Click Scan System to preview reclaimable storage.")
+        # Expandable QTreeWidget Scan Preview
+        self.scan_tree = QTreeWidget()
+        self.scan_tree.setHeaderLabels(["Target / Discovered Path", "Size / Status"])
+        self.scan_tree.setColumnWidth(0, 310)
+        self.scan_tree.setMinimumHeight(130)
+        cl_layout.addWidget(self.scan_tree, 1)
+
+        self.scan_summary = QLabel("Click Scan System to inspect reclaimable folders.")
         self.scan_summary.setWordWrap(True)
         cl_layout.addWidget(self.scan_summary)
 
@@ -545,7 +600,7 @@ class WinPulseDashboard(QMainWindow):
         r_layout.addWidget(self.search_input)
 
         self.app_list = QListWidget()
-        r_layout.addWidget(self.app_list)
+        r_layout.addWidget(self.app_list, 1)
 
         close_all_btn = QPushButton("Close All Non-Protected Apps")
         close_all_btn.setObjectName("DangerButton")
@@ -554,6 +609,12 @@ class WinPulseDashboard(QMainWindow):
         split.addWidget(right_card, 6)
 
         self.stack.addWidget(page)
+
+    def _toggle_cores_panel(self, checked: bool) -> None:
+        self.cores_container.setVisible(checked)
+        self.cores_toggle_btn.setText(
+            ("▾ " if checked else "▸ ") + "Per-Core Load & Peak Clock Stats"
+        )
 
     def _build_safeguards_page(self) -> None:
         page = QWidget()
@@ -577,10 +638,50 @@ class WinPulseDashboard(QMainWindow):
     def _build_startup_page(self) -> None:
         page = QWidget()
         layout = QVBoxLayout(page)
-        self.startup_chk = QCheckBox("Launch WinPulse at Windows Startup (HKCU Run)")
+
+        pkg_text = (
+            f"Runtime Identity: MSIX Packaged ({self.identity.package_full_name}) · {self.identity.startup_mechanism}"
+            if self.identity.is_packaged
+            else f"Runtime Identity: Unpackaged EXE · {self.identity.startup_mechanism}"
+        )
+        layout.addWidget(QLabel(pkg_text))
+
+        self.startup_chk = QCheckBox(
+            "Launch WinPulse at Windows Startup"
+            if not self.identity.is_packaged
+            else "StartupTask Managed via Windows Settings (WinPulseStartupTask)"
+        )
         self.startup_chk.setChecked(self.settings.launch_at_startup)
         self.startup_chk.toggled.connect(self._toggle_startup)
         layout.addWidget(self.startup_chk)
+
+        thresholds_card = QFrame()
+        thresholds_card.setObjectName("PanelCard")
+        form = QFormLayout(thresholds_card)
+        self.cpu_thresh_spin = QSpinBox()
+        self.cpu_thresh_spin.setRange(50, 99)
+        self.cpu_thresh_spin.setValue(self.settings.cpu_alert_threshold_pct)
+        self.cpu_thresh_spin.setSuffix("%")
+
+        self.ram_thresh_spin = QSpinBox()
+        self.ram_thresh_spin.setRange(50, 99)
+        self.ram_thresh_spin.setValue(self.settings.ram_alert_threshold_pct)
+        self.ram_thresh_spin.setSuffix("%")
+
+        self.disk_thresh_spin = QDoubleSpinBox()
+        self.disk_thresh_spin.setRange(1.0, 200.0)
+        self.disk_thresh_spin.setValue(self.settings.low_disk_alert_gb)
+        self.disk_thresh_spin.setSuffix(" GB free")
+
+        save_thresh_btn = QPushButton("Save Alert Thresholds")
+        save_thresh_btn.setObjectName("PrimaryButton")
+        save_thresh_btn.clicked.connect(self._save_thresholds)
+
+        form.addRow("CPU Alert Threshold:", self.cpu_thresh_spin)
+        form.addRow("RAM Alert Threshold (30s):", self.ram_thresh_spin)
+        form.addRow("Low Disk Alert Threshold:", self.disk_thresh_spin)
+        form.addRow("", save_thresh_btn)
+        layout.addWidget(thresholds_card)
 
         layout.addWidget(QLabel("Startup Impact Entries (HKCU & HKLM)"))
         self.startup_list = QListWidget()
@@ -589,12 +690,24 @@ class WinPulseDashboard(QMainWindow):
         layout.addWidget(self.startup_list)
         self.stack.addWidget(page)
 
+    def _save_thresholds(self) -> None:
+        self.settings.cpu_alert_threshold_pct = self.cpu_thresh_spin.value()
+        self.settings.ram_alert_threshold_pct = self.ram_thresh_spin.value()
+        self.settings.low_disk_alert_gb = round(self.disk_thresh_spin.value(), 1)
+        self.store.save(self.settings)
+        self.logger.info(
+            "SETTINGS | thresholds cpu=%d%% ram=%d%% disk=%.1fGB",
+            self.settings.cpu_alert_threshold_pct,
+            self.settings.ram_alert_threshold_pct,
+            self.settings.low_disk_alert_gb,
+        )
+
     def _build_audit_page(self) -> None:
         page = QWidget()
         layout = QVBoxLayout(page)
 
         top = QHBoxLayout()
-        top.addWidget(QLabel("Audit Log (%APPDATA%\\WinPulse\\audit.log)"))
+        top.addWidget(QLabel(r"Audit Log (%APPDATA%\\WinPulse\\audit.log)"))
         top.addStretch()
         self.audit_filter = QComboBox()
         self.audit_filter.addItems(["ALL", "CLEAN", "APP_CLOSE", "QUICK_ACTION", "SAFEGUARD", "STARTUP"])
@@ -621,6 +734,39 @@ class WinPulseDashboard(QMainWindow):
             lines = [ln for ln in lines if cat in ln]
         self.audit_text.setPlainText("\\n".join(reversed(lines[-300:])))
 
+    def _sync_core_widgets(self, per_core: list, freqs: list) -> None:
+        if len(self.core_widgets) != len(per_core):
+            while self.cores_layout.count():
+                item = self.cores_layout.takeAt(0)
+                if item and item.widget():
+                    item.widget().deleteLater()
+            self.core_widgets.clear()
+            self.core_peak_ghz = [0.0] * len(per_core)
+            for idx in range(len(per_core)):
+                row = QWidget()
+                r_lay = QHBoxLayout(row)
+                r_lay.setContentsMargins(0, 0, 0, 0)
+                r_lay.setSpacing(8)
+                lbl = QLabel(f"Core {idx}")
+                lbl.setFixedWidth(48)
+                bar = QProgressBar()
+                bar.setFixedHeight(6)
+                stat = QLabel("0% · 0.00 GHz")
+                stat.setObjectName("MetricMono")
+                stat.setFixedWidth(185)
+                r_lay.addWidget(lbl)
+                r_lay.addWidget(bar, 1)
+                r_lay.addWidget(stat)
+                self.cores_layout.addWidget(row)
+                self.core_widgets.append((bar, stat))
+
+        for idx, pct in enumerate(per_core):
+            freq = freqs[idx] if idx < len(freqs) else 3.40
+            self.core_peak_ghz[idx] = max(self.core_peak_ghz[idx], freq)
+            bar, stat = self.core_widgets[idx]
+            bar.setValue(int(pct))
+            stat.setText(f"{pct:4.0f}% · {freq:.2f}/{self.core_peak_ghz[idx]:.2f} GHz")
+
     def _on_telemetry(
         self,
         cpu: float,
@@ -629,15 +775,32 @@ class WinPulseDashboard(QMainWindow):
         total_gb: float,
         apps: list,
         per_core: list,
+        freqs: list,
         read_mb_s: float,
         write_mb_s: float,
+        disk_free_gb: float,
     ) -> None:
-        core_avg = f"{len(per_core)} logical cores" if per_core else "CPU"
-        self.cpu_label.setText(f"CPU Usage: {cpu:.1f}% · {core_avg}")
+        self._sync_core_widgets(per_core, freqs)
+        peak_ghz = max(self.core_peak_ghz) if self.core_peak_ghz else 0.0
+        self.cpu_label.setText(f"CPU Usage: {cpu:.1f}% · {len(per_core)} Cores · Peak {peak_ghz:.2f} GHz")
         self.cpu_bar.setValue(int(cpu))
         self.ram_label.setText(f"RAM Usage: {used_gb:.1f} / {total_gb:.1f} GB ({ram_pct:.0f}%)")
         self.ram_bar.setValue(int(ram_pct))
-        self.disk_label.setText(f"Disk I/O: {read_mb_s:.1f} MB/s read · {write_mb_s:.1f} MB/s write")
+        self.disk_label.setText(
+            f"Disk I/O: {read_mb_s:.1f} MB/s R · {write_mb_s:.1f} MB/s W · {disk_free_gb:.1f} GB free"
+        )
+
+        alerts: list[str] = []
+        if cpu >= self.settings.cpu_alert_threshold_pct:
+            alerts.append(f"CPU >= {self.settings.cpu_alert_threshold_pct}%")
+        if ram_pct >= self.settings.ram_alert_threshold_pct:
+            alerts.append(f"RAM >= {self.settings.ram_alert_threshold_pct}%")
+        if disk_free_gb <= self.settings.low_disk_alert_gb:
+            alerts.append(f"Low Disk <= {self.settings.low_disk_alert_gb:.0f} GB")
+        self.threshold_alert_label.setVisible(bool(alerts))
+        if alerts:
+            self.threshold_alert_label.setText("Threshold Alert: " + " · ".join(alerts))
+
         self.latest_apps = apps
         self._render_apps()
 
@@ -739,10 +902,16 @@ class WinPulseDashboard(QMainWindow):
     def _on_scan_done(self, reports: list[ScanTargetReport]) -> None:
         self.last_scan_reports = reports
         self.scan_btn.setEnabled(True)
+        self.scan_tree.clear()
+
+        for node in build_scan_tree_model(reports):
+            parent_item = QTreeWidgetItem([node.title, f"{node.size_mb:.1f} MB ({node.status_note})"])
+            for child in node.children:
+                parent_item.addChild(QTreeWidgetItem([child.label, child.detail]))
+            self.scan_tree.addTopLevelItem(parent_item)
+
         total_mb = sum(r.estimated_bytes for r in reports) / (1024 * 1024)
-        blocked = [r.label for r in reports if r.blocked_by_running_browser]
-        note = f" | Blocked (browser running): {', '.join(blocked)}" if blocked else ""
-        self.scan_summary.setText(f"Scan Ready: {total_mb:.1f} MB reclaimable across {len(reports)} target(s){note}")
+        self.scan_summary.setText(f"Scan Ready: {total_mb:.1f} MB reclaimable across {len(reports)} target(s)")
         self.clean_btn.setEnabled(True)
 
     def _confirm_and_clean(self) -> None:
@@ -809,10 +978,11 @@ class WinPulseDashboard(QMainWindow):
             self.whitelist_input.clear()
 
     def _toggle_startup(self, checked: bool) -> None:
-        ok, _ = set_startup_enabled(checked, self.settings.start_minimized_tray)
+        ok, msg = set_startup_enabled(checked, self.settings.start_minimized_tray)
         if ok:
             self.settings.launch_at_startup = checked
             self.store.save(self.settings)
+            self.scan_summary.setText(msg)
 
     def _trigger_quick_action(self, action_id: str) -> None:
         ok, msg = run_quick_action(action_id)

@@ -14,6 +14,7 @@ import {
 } from './data/initialState';
 import { downloadNativeBundleZip } from './native/zipExporter';
 import type {
+  AlertThresholds,
   AuditLogEntry,
   CleanTarget,
   ContextModeId,
@@ -29,6 +30,10 @@ interface StoredPrefs {
   launchAtStartup: boolean;
   startMinimized: boolean;
   lifetimeFreedMb: number;
+  cpuAlertPct: number;
+  ramAlertPct: number;
+  lowDiskAlertGb: number;
+  msixPackagedMode: boolean;
 }
 
 function loadPrefs(): StoredPrefs {
@@ -41,6 +46,10 @@ function loadPrefs(): StoredPrefs {
         launchAtStartup: Boolean(parsed.launchAtStartup),
         startMinimized: Boolean(parsed.startMinimized),
         lifetimeFreedMb: typeof parsed.lifetimeFreedMb === 'number' ? parsed.lifetimeFreedMb : 1420,
+        cpuAlertPct: typeof parsed.cpuAlertPct === 'number' ? parsed.cpuAlertPct : 90,
+        ramAlertPct: typeof parsed.ramAlertPct === 'number' ? parsed.ramAlertPct : 85,
+        lowDiskAlertGb: typeof parsed.lowDiskAlertGb === 'number' ? parsed.lowDiskAlertGb : 20,
+        msixPackagedMode: Boolean(parsed.msixPackagedMode),
       };
     }
   } catch {
@@ -51,6 +60,10 @@ function loadPrefs(): StoredPrefs {
     launchAtStartup: false,
     startMinimized: false,
     lifetimeFreedMb: 1420,
+    cpuAlertPct: 90,
+    ramAlertPct: 85,
+    lowDiskAlertGb: 20,
+    msixPackagedMode: false,
   };
 }
 
@@ -75,8 +88,21 @@ export default function App() {
   const [startMinimized, setStartMinimized] = useState(initialPrefs.startMinimized);
   const [auditLogs, setAuditLogs] = useState<AuditLogEntry[]>(INITIAL_AUDIT_LOGS);
   const [simulateRamSpike, setSimulateRamSpike] = useState(false);
+  const [simulateLowDisk, setSimulateLowDisk] = useState(false);
+  const [msixPackagedMode, setMsixPackagedMode] = useState(initialPrefs.msixPackagedMode);
+  const [thresholds, setThresholds] = useState<AlertThresholds>({
+    cpuAlertPct: initialPrefs.cpuAlertPct,
+    ramAlertPct: initialPrefs.ramAlertPct,
+    lowDiskAlertGb: initialPrefs.lowDiskAlertGb,
+  });
   const [cpuPct, setCpuPct] = useState(28);
   const [perCoreCpu, setPerCoreCpu] = useState<number[]>([34, 22, 41, 18, 29, 25, 31, 24]);
+  const [perCoreFreqGhz, setPerCoreFreqGhz] = useState<number[]>([
+    3.85, 3.62, 3.98, 3.54, 3.75, 3.68, 3.79, 3.66,
+  ]);
+  const [perCorePeakFreqGhz, setPerCorePeakFreqGhz] = useState<number[]>([
+    4.62, 4.35, 4.88, 4.18, 4.54, 4.41, 4.70, 4.32,
+  ]);
   const [diskReadMbS, setDiskReadMbS] = useState(14.2);
   const [diskWriteMbS, setDiskWriteMbS] = useState(6.8);
   const [cpuHistory, setCpuHistory] = useState<number[]>([
@@ -93,7 +119,12 @@ export default function App() {
   );
   const ramUsedGb = simulateRamSpike ? Math.max(28.4, appRamGb) : Math.min(31.2, appRamGb);
   const ramPct = (ramUsedGb / ramTotalGb) * 100;
-  const ramAlertActive = ramPct > 85;
+  const diskFreeGb = simulateLowDisk
+    ? Math.max(6.4, Number((thresholds.lowDiskAlertGb - 4.2).toFixed(1)))
+    : Number((64.2 + Math.max(0, lifetimeFreedMb - 1420) / 1024).toFixed(1));
+  const cpuAlertActive = cpuPct >= thresholds.cpuAlertPct;
+  const ramAlertActive = ramPct >= thresholds.ramAlertPct;
+  const diskAlertActive = diskFreeGb <= thresholds.lowDiskAlertGb;
 
   const showToast = useCallback((msg: string) => {
     setToast(msg);
@@ -132,12 +163,16 @@ export default function App() {
           launchAtStartup,
           startMinimized,
           lifetimeFreedMb,
+          cpuAlertPct: thresholds.cpuAlertPct,
+          ramAlertPct: thresholds.ramAlertPct,
+          lowDiskAlertGb: thresholds.lowDiskAlertGb,
+          msixPackagedMode,
         })
       );
     } catch {
       // Ignore storage write errors
     }
-  }, [whitelist, launchAtStartup, startMinimized, lifetimeFreedMb]);
+  }, [whitelist, launchAtStartup, startMinimized, lifetimeFreedMb, thresholds, msixPackagedMode]);
 
   useEffect(() => {
     const id = window.setInterval(() => {
@@ -147,7 +182,12 @@ export default function App() {
         return Math.round(Math.max(4, Math.min(98, baseline + variance)));
       });
       const avgCpu = nextCores.reduce((s, v) => s + v, 0) / nextCores.length;
+      const nextFreqs = nextCores.map((u) => Number((3.2 + (u / 100) * 1.9).toFixed(2)));
       setPerCoreCpu(nextCores);
+      setPerCoreFreqGhz(nextFreqs);
+      setPerCorePeakFreqGhz((prevPeaks) =>
+        nextFreqs.map((f, i) => Number(Math.max(prevPeaks[i] ?? 3.4, f).toFixed(2)))
+      );
       setCpuPct(avgCpu);
       setCpuHistory((hist) => [...hist.slice(-19), Math.round(avgCpu)]);
       setDiskReadMbS(Number((4 + Math.random() * (isScanning ? 190 : 28)).toFixed(1)));
@@ -407,7 +447,7 @@ export default function App() {
   }, [apps, whitelist]);
 
   return (
-    <div className="min-h-screen bg-[#111318] text-[#F1F5F9]">
+    <div className="min-h-screen bg-[#000000] text-[#F1F5F9]">
       <TopBar
         activeTab={activeTab}
         onSelectTab={setActiveTab}
@@ -420,15 +460,27 @@ export default function App() {
           <CockpitView
             cpuPct={cpuPct}
             perCoreCpu={perCoreCpu}
+            perCoreFreqGhz={perCoreFreqGhz}
+            perCorePeakFreqGhz={perCorePeakFreqGhz}
             cpuHistory={cpuHistory}
             ramUsedGb={ramUsedGb}
             ramTotalGb={ramTotalGb}
             ramPct={ramPct}
             diskReadMbS={diskReadMbS}
             diskWriteMbS={diskWriteMbS}
+            diskFreeGb={diskFreeGb}
+            cpuAlertPct={thresholds.cpuAlertPct}
+            ramAlertPct={thresholds.ramAlertPct}
+            lowDiskAlertGb={thresholds.lowDiskAlertGb}
+            cpuAlertActive={cpuAlertActive}
             ramAlertActive={ramAlertActive}
+            diskAlertActive={diskAlertActive}
             simulateRamSpike={simulateRamSpike}
             onToggleRamSpike={() => setSimulateRamSpike((v) => !v)}
+            simulateLowDisk={simulateLowDisk}
+            onToggleLowDisk={() => setSimulateLowDisk((v) => !v)}
+            msixPackagedMode={msixPackagedMode}
+            onOpenSettings={() => setActiveTab('startup')}
             contextMode={contextMode}
             onApplyContextMode={handleApplyContextMode}
             onQuickAction={handleQuickAction}
@@ -481,6 +533,7 @@ export default function App() {
           <TrayModesView
             cpuPct={cpuPct}
             ramPct={ramPct}
+            ramAlertPct={thresholds.ramAlertPct}
             ramAlertActive={ramAlertActive}
             simulateRamSpike={simulateRamSpike}
             onToggleRamSpike={() => setSimulateRamSpike((v) => !v)}
@@ -500,7 +553,9 @@ export default function App() {
                 appendLog(
                   'INFO',
                   'STARTUP',
-                  `${next ? 'Enabled' : 'Disabled'} HKCU\\...\\Run\\WinPulse startup entry.`
+                  msixPackagedMode
+                    ? `${next ? 'Enabled' : 'Disabled'} MSIX StartupTask (WinPulseStartupTask).`
+                    : `${next ? 'Enabled' : 'Disabled'} HKCU\\...\\Run\\WinPulse startup entry.`
                 );
                 return next;
               });
@@ -523,13 +578,46 @@ export default function App() {
                 appendLog(
                   'INFO',
                   'STARTUP',
-                  `${next ? 'Registered' : 'Removed'} HKCU\\...\\Run\\WinPulse.`
+                  msixPackagedMode
+                    ? `${next ? 'Enabled' : 'Disabled'} MSIX StartupTask (WinPulseStartupTask).`
+                    : `${next ? 'Registered' : 'Removed'} HKCU\\...\\Run\\WinPulse.`
                 );
                 showToast(next ? 'Startup enabled' : 'Startup disabled');
                 return next;
               });
             }}
             onToggleStartMinimized={() => setStartMinimized((v) => !v)}
+            msixPackagedMode={msixPackagedMode}
+            onToggleMsixPackagedMode={() => {
+              setMsixPackagedMode((v) => {
+                const next = !v;
+                appendLog(
+                  'INFO',
+                  'STARTUP',
+                  next
+                    ? 'GetCurrentPackageFullName detected MSIX identity: WinPulse.Desktop_1.2.0.0_x64__8wekyb3d8bbwe.'
+                    : 'Switched to unpackaged EXE runtime (APPMODEL_ERROR_NO_PACKAGE 15700).'
+                );
+                showToast(next ? 'MSIX packaged identity active' : 'Unpackaged EXE runtime active');
+                return next;
+              });
+            }}
+            thresholds={thresholds}
+            onSaveThresholds={(next) => {
+              setThresholds(next);
+              appendLog(
+                'INFO',
+                'SAFEGUARD',
+                `Updated alert thresholds: CPU >= ${next.cpuAlertPct}%, RAM >= ${next.ramAlertPct}%, Low Disk <= ${next.lowDiskAlertGb} GB.`
+              );
+              showToast('Saved alert thresholds');
+            }}
+            onResetThresholds={() => {
+              const defaults = { cpuAlertPct: 90, ramAlertPct: 85, lowDiskAlertGb: 20 };
+              setThresholds(defaults);
+              appendLog('INFO', 'SAFEGUARD', 'Restored default alert thresholds (90% CPU / 85% RAM / 20 GB Disk).');
+              showToast('Restored default alert thresholds');
+            }}
             startupEntries={INITIAL_STARTUP_ENTRIES}
             auditLogs={auditLogs}
             onClearLogs={() => setAuditLogs([])}

@@ -9,7 +9,7 @@ export const CORE_PYTHON_FILES: NativeFile[] = [
     content: `"""WinPulse — Unified Windows System Monitor & PC Cleaner."""
 
 __app_name__ = "WinPulse"
-__version__ = "1.1.0"
+__version__ = "1.2.0"
 __min_windows_build__ = 18362  # Windows 10 version 1903
 `,
   },
@@ -17,7 +17,7 @@ __min_windows_build__ = 18362  # Windows 10 version 1903
     path: 'winpulse/safety_filter.py',
     category: 'Core Python',
     description:
-      'Pure-logic safety shields (self-PID, ApplicationFrameHost.exe, core OS), multi-process RAM grouping, NTFS reparse-point guard, Chromium Local State discovery, and developer cache scanner.',
+      'Pure-logic safety shields, multi-process RAM grouping, NTFS reparse-point guard, Chromium Local State discovery, dev cache scanner, and QTreeWidget scan preview model builder.',
     language: 'python',
     content: `from __future__ import annotations
 
@@ -111,6 +111,23 @@ class GroupedDesktopApp:
     is_elevated: bool = False
     protection_tier: str = "closable"  # "system" | "whitelisted" | "closable"
     protection_reason: str = ""
+
+
+@dataclass(frozen=True)
+class ScanTreeChild:
+    label: str
+    detail: str
+    status: str  # "ready" | "blocked" | "reparse_skipped"
+
+
+@dataclass(frozen=True)
+class ScanTreeNode:
+    target_id: str
+    title: str
+    size_mb: float
+    file_count: int
+    status_note: str
+    children: tuple[ScanTreeChild, ...]
 
 
 def normalize_exe(exe_name: str) -> str:
@@ -281,13 +298,66 @@ def discover_dev_cache_paths(workspace_roots: Iterable[str | Path], max_depth: i
             dirnames[:] = next_dirs
 
     return discovered
+
+
+def build_scan_tree_model(reports: Iterable[object]) -> list[ScanTreeNode]:
+    """Build a pure, testable tree model for PyQt6 QTreeWidget from ScanTargetReport entries."""
+    nodes: list[ScanTreeNode] = []
+    for rep in reports:
+        target_id = getattr(rep, "target_id", "")
+        label = getattr(rep, "label", target_id)
+        est_bytes = int(getattr(rep, "estimated_bytes", 0))
+        file_count = int(getattr(rep, "file_count", 0))
+        reparse_skipped = int(getattr(rep, "reparse_skipped", 0))
+        blocked = bool(getattr(rep, "blocked_by_running_browser", False))
+        requires_admin = bool(getattr(rep, "requires_admin", False))
+        paths = list(getattr(rep, "paths", []))
+
+        notes: list[str] = []
+        if blocked:
+            notes.append("Blocked (browser running)")
+        if requires_admin:
+            notes.append("Requires Admin UAC")
+        if reparse_skipped:
+            notes.append(f"{reparse_skipped} reparse skipped")
+        status_note = " · ".join(notes) if notes else "Ready"
+
+        children: list[ScanTreeChild] = []
+        for p in paths:
+            children.append(
+                ScanTreeChild(
+                    label=str(p),
+                    detail="Browser locked" if blocked else "Queued for clean",
+                    status="blocked" if blocked else "ready",
+                )
+            )
+        if reparse_skipped > 0:
+            children.append(
+                ScanTreeChild(
+                    label=f"Skipped {reparse_skipped} NTFS reparse point(s)",
+                    detail="Junction / symlink guard",
+                    status="reparse_skipped",
+                )
+            )
+
+        nodes.append(
+            ScanTreeNode(
+                target_id=target_id,
+                title=label,
+                size_mb=round(est_bytes / (1024 * 1024), 2),
+                file_count=file_count,
+                status_note=status_note,
+                children=tuple(children),
+            )
+        )
+    return nodes
 `,
   },
   {
     path: 'winpulse/settings_store.py',
     category: 'Core Python',
     description:
-      'Atomic %APPDATA%\\WinPulse\\settings.json persistence (including workspace dev paths and new cleaner toggles) and rotating audit.log logger.',
+      'Atomic %APPDATA%\\WinPulse\\settings.json persistence with configurable CPU, RAM, and Low Disk alert thresholds and rotating audit.log logger.',
     language: 'python',
     content: `from __future__ import annotations
 
@@ -315,7 +385,7 @@ class WinPulseSettings:
     dev_workspace_roots: list[str] = field(default_factory=lambda: [str(Path.home() / "Projects")])
     clean_user_temp: bool = True
     clean_system_temp: bool = False
-    clean_prefetch: bool = False  # Intentionally unchecked by default
+    clean_prefetch: bool = False
     clean_chrome_cache: bool = True
     clean_edge_cache: bool = True
     clean_other_chromium: bool = False
@@ -327,8 +397,10 @@ class WinPulseSettings:
     clean_recycle_bin: bool = False
     launch_at_startup: bool = False
     start_minimized_tray: bool = False
+    cpu_alert_threshold_pct: int = 90
     ram_alert_threshold_pct: int = 85
     ram_alert_sustained_sec: int = 30
+    low_disk_alert_gb: float = 20.0
     lifetime_freed_bytes: int = 0
 
 
@@ -389,7 +461,7 @@ def get_audit_logger(config_dir: Path | None = None) -> logging.Logger:
     path: 'winpulse/os_hooks.py',
     category: 'Core Python',
     description:
-      'Win32 & UWP HWND enumeration, per-core CPU & Disk I/O telemetry helpers, graceful WM_CLOSE + 3s timeout, Mica/Win10 backdrop, headless UAC launcher, and Quick Actions.',
+      'MSIX GetCurrentPackageFullName runtime identity & StartupTask integration, Win32/UWP HWND enumeration, graceful WM_CLOSE, Mica/Win10 backdrop, headless UAC launcher, and Quick Actions.',
     language: 'python',
     content: `from __future__ import annotations
 
@@ -399,6 +471,7 @@ import subprocess
 import sys
 import time
 from ctypes import wintypes
+from dataclasses import dataclass
 
 import psutil
 
@@ -410,9 +483,39 @@ DWMWA_USE_IMMERSIVE_DARK_MODE = 20
 DWMWA_SYSTEMBACKDROP_TYPE = 38
 DWMSBT_MAINWINDOW = 2  # Mica
 
+ERROR_SUCCESS = 0
+APPMODEL_ERROR_NO_PACKAGE = 15700
+
 SHERB_NOCONFIRMATION = 0x00000001
 SHERB_NOPROGRESSUI = 0x00000002
 SHERB_NOSOUND = 0x00000004
+
+
+@dataclass(frozen=True)
+class PackageIdentityInfo:
+    is_packaged: bool
+    package_full_name: str
+    startup_mechanism: str  # "MSIX StartupTask" | "HKCU Run Registry"
+
+
+def get_msix_identity() -> PackageIdentityInfo:
+    """Detect whether WinPulse runs with MSIX / External Location package identity."""
+    if os.name != "nt":
+        return PackageIdentityInfo(False, "", "HKCU Run Registry")
+
+    try:
+        kernel32 = ctypes.windll.kernel32
+        length = wintypes.UINT(0)
+        rc = kernel32.GetCurrentPackageFullName(ctypes.byref(length), None)
+        if rc == APPMODEL_ERROR_NO_PACKAGE or length.value == 0:
+            return PackageIdentityInfo(False, "", "HKCU Run Registry")
+        buf = ctypes.create_unicode_buffer(length.value)
+        rc2 = kernel32.GetCurrentPackageFullName(ctypes.byref(length), buf)
+        if rc2 == ERROR_SUCCESS and buf.value:
+            return PackageIdentityInfo(True, buf.value, "MSIX StartupTask")
+    except Exception:
+        pass
+    return PackageIdentityInfo(False, "", "HKCU Run Registry")
 
 
 def is_admin() -> bool:
@@ -608,11 +711,19 @@ def force_terminate_app(app: GroupedDesktopApp) -> tuple[bool, str]:
 
 
 def set_startup_enabled(enabled: bool, start_minimized: bool = False) -> tuple[bool, str]:
+    identity = get_msix_identity()
+    if identity.is_packaged:
+        # In MSIX / External Location builds, StartupTask is managed via Windows Settings > Apps > Startup
+        return True, (
+            f"MSIX StartupTask (WinPulseStartupTask) active for {identity.package_full_name}; "
+            "manage state in Windows Startup Apps"
+        )
+
     if os.name != "nt":
         return False, "Windows Registry unavailable"
     import winreg
 
-    key_path = r"Software\Microsoft\Windows\CurrentVersion\Run"
+    key_path = r"Software\\Microsoft\\Windows\\CurrentVersion\\Run"
     cmd = f'"{sys.executable}"' + (" --minimized" if start_minimized else "")
     with winreg.OpenKey(winreg.HKEY_CURRENT_USER, key_path, 0, winreg.KEY_SET_VALUE) as key:
         if enabled:
@@ -632,8 +743,8 @@ def list_startup_entries() -> list[dict[str, str]]:
 
     entries: list[dict[str, str]] = []
     targets = [
-        (winreg.HKEY_CURRENT_USER, "HKCU", r"Software\Microsoft\Windows\CurrentVersion\Run"),
-        (winreg.HKEY_LOCAL_MACHINE, "HKLM", r"Software\Microsoft\Windows\CurrentVersion\Run"),
+        (winreg.HKEY_CURRENT_USER, "HKCU", r"Software\\Microsoft\\Windows\\CurrentVersion\\Run"),
+        (winreg.HKEY_LOCAL_MACHINE, "HKLM", r"Software\\Microsoft\\Windows\\CurrentVersion\\Run"),
     ]
     for hive, label, subkey in targets:
         try:
@@ -674,7 +785,7 @@ def run_quick_action(action: str) -> tuple[bool, str]:
     path: 'winpulse/cleaner_worker.py',
     category: 'Core Python',
     description:
-      'Scan-First & Confirm-Clean workers covering Temp, Prefetch, Local State browser profiles, developer caches (__pycache__, pytest, npm), Delivery Optimization, Crash Dumps, and Windows Update download cache.',
+      'Scan-First & Confirm-Clean workers covering Temp, Prefetch, Local State browser profiles, developer caches, Delivery Optimization, Crash Dumps, and Windows Update download cache.',
     language: 'python',
     content: `from __future__ import annotations
 
