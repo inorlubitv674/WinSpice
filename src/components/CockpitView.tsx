@@ -1,0 +1,884 @@
+import { useMemo, useState } from 'react';
+import {
+  AlertTriangle,
+  CheckCircle2,
+  ChevronDown,
+  ChevronRight,
+  Clipboard,
+  File,
+  Folder,
+  HardDrive,
+  Info,
+  Lock,
+  RefreshCw,
+  RotateCcw,
+  Search,
+  Shield,
+  Terminal,
+  Trash2,
+  Wifi,
+  XCircle,
+} from 'lucide-react';
+import type {
+  CleanTarget,
+  ContextModeId,
+  DesktopApp,
+  ScanReport,
+} from '../types/winpulse';
+
+interface CockpitViewProps {
+  cpuPct: number;
+  perCoreCpu: number[];
+  cpuHistory: number[];
+  ramUsedGb: number;
+  ramTotalGb: number;
+  ramPct: number;
+  diskReadMbS: number;
+  diskWriteMbS: number;
+  ramAlertActive: boolean;
+  simulateRamSpike: boolean;
+  onToggleRamSpike: () => void;
+  contextMode: ContextModeId;
+  onApplyContextMode: (mode: ContextModeId) => void;
+  onQuickAction: (action: 'flush_dns' | 'restart_explorer' | 'clear_clipboard') => void;
+  apps: DesktopApp[];
+  whitelist: string[];
+  onGracefulCloseApp: (appId: string) => void;
+  onForceTerminateApp: (appId: string) => void;
+  onCloseAllApps: () => void;
+  onResetDemoApps: () => void;
+  targets: CleanTarget[];
+  onToggleTarget: (targetId: string) => void;
+  scanReport: ScanReport | null;
+  isScanning: boolean;
+  isCleaning: boolean;
+  lastCleanSummary: string | null;
+  lifetimeFreedMb: number;
+  onScanSystem: () => void;
+  onCloseRunningBrowsersAndRescan: () => void;
+  onExecuteClean: (skipRunningBrowsers: boolean) => void;
+}
+
+type SortKey = 'ram' | 'name' | 'processes';
+
+function formatSize(mb: number): string {
+  if (mb >= 1024) {
+    return `${(mb / 1024).toFixed(2)} GB`;
+  }
+  return `${mb.toFixed(0)} MB`;
+}
+
+function Sparkline({ values }: { values: number[] }) {
+  const width = 160;
+  const height = 28;
+  const points = values
+    .map((v, i) => {
+      const x = (i / Math.max(1, values.length - 1)) * width;
+      const y = height - (Math.min(100, Math.max(0, v)) / 100) * (height - 4) - 2;
+      return `${x.toFixed(1)},${y.toFixed(1)}`;
+    })
+    .join(' ');
+
+  return (
+    <svg width={width} height={height} viewBox={`0 0 ${width} ${height}`} className="shrink-0">
+      <polyline
+        fill="none"
+        stroke="#60CDFF"
+        strokeWidth="1.75"
+        strokeLinejoin="round"
+        strokeLinecap="round"
+        points={points}
+      />
+    </svg>
+  );
+}
+
+export function CockpitView({
+  cpuPct,
+  perCoreCpu,
+  cpuHistory,
+  ramUsedGb,
+  ramTotalGb,
+  ramPct,
+  diskReadMbS,
+  diskWriteMbS,
+  ramAlertActive,
+  simulateRamSpike,
+  onToggleRamSpike,
+  contextMode,
+  onApplyContextMode,
+  onQuickAction,
+  apps,
+  whitelist,
+  onGracefulCloseApp,
+  onForceTerminateApp,
+  onCloseAllApps,
+  onResetDemoApps,
+  targets,
+  onToggleTarget,
+  scanReport,
+  isScanning,
+  isCleaning,
+  lastCleanSummary,
+  lifetimeFreedMb,
+  onScanSystem,
+  onCloseRunningBrowsersAndRescan,
+  onExecuteClean,
+}: CockpitViewProps) {
+  const [searchQuery, setSearchQuery] = useState('');
+  const [sortBy, setSortBy] = useState<SortKey>('ram');
+  const [expandedTargets, setExpandedTargets] = useState<Record<string, boolean>>({});
+  const [showCleanModal, setShowCleanModal] = useState(false);
+  const [skipRunningBrowsers, setSkipRunningBrowsers] = useState(false);
+  const [recycleDoubleConfirmed, setRecycleDoubleConfirmed] = useState(false);
+  const [showPanicModal, setShowPanicModal] = useState(false);
+
+  const whitelistSet = useMemo(
+    () => new Set(whitelist.map((w) => w.trim().toLowerCase())),
+    [whitelist]
+  );
+
+  const runningExes = useMemo(
+    () => new Set(apps.map((a) => a.exeName.toLowerCase())),
+    [apps]
+  );
+
+  const filteredApps = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    const list = apps.filter(
+      (a) =>
+        !q ||
+        a.displayName.toLowerCase().includes(q) ||
+        a.exeName.toLowerCase().includes(q)
+    );
+    return [...list].sort((a, b) => {
+      if (sortBy === 'name') return a.displayName.localeCompare(b.displayName);
+      if (sortBy === 'processes') return b.processCount - a.processCount;
+      return b.ramMb - a.ramMb;
+    });
+  }, [apps, searchQuery, sortBy]);
+
+  const closableApps = useMemo(
+    () => apps.filter((a) => !whitelistSet.has(a.exeName.toLowerCase())),
+    [apps, whitelistSet]
+  );
+
+  const protectedApps = useMemo(
+    () => apps.filter((a) => whitelistSet.has(a.exeName.toLowerCase())),
+    [apps, whitelistSet]
+  );
+
+  const selectedTargets = useMemo(() => targets.filter((t) => t.enabled), [targets]);
+  const hasRecycleSelected = selectedTargets.some((t) => t.id === 'recycle_bin');
+  const hasAdminSelected = selectedTargets.some((t) => t.requiresAdmin);
+  const blockedSelectedBrowsers = selectedTargets.filter(
+    (t) => t.browserExe && runningExes.has(t.browserExe.toLowerCase())
+  );
+
+  const standbyGb = Math.max(0.4, (ramTotalGb - ramUsedGb) * 0.38);
+  const freeGb = Math.max(0, ramTotalGb - ramUsedGb - standbyGb);
+
+  const toggleExpandTarget = (id: string) => {
+    setExpandedTargets((prev) => ({ ...prev, [id]: !prev[id] }));
+  };
+
+  const openConfirmCleanModal = () => {
+    setRecycleDoubleConfirmed(false);
+    setSkipRunningBrowsers(false);
+    setShowCleanModal(true);
+  };
+
+  return (
+    <div className="space-y-6">
+      {/* Top Telemetry (Per-Core CPU, Memory Breakdown, Disk I/O) & Quick Actions Strip */}
+      <section className="grid grid-cols-1 gap-4 lg:grid-cols-12">
+        <div className="rounded-lg border border-white/[0.08] bg-[#1A1D24] p-5 lg:col-span-7">
+          <div className="flex flex-wrap items-center justify-between gap-4 border-b border-white/[0.06] pb-3.5">
+            <div>
+              <h1 className="text-base font-semibold text-white">System Overview</h1>
+              <p className="text-xs text-slate-400">
+                1.5s polling · Standard user (asInvoker) · Lifetime freed{' '}
+                <span className="font-mono tabular-nums text-[#60CDFF]">
+                  {formatSize(lifetimeFreedMb)}
+                </span>
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={onToggleRamSpike}
+              className={`rounded-md border px-3 py-1.5 text-xs font-medium whitespace-nowrap transition-colors duration-150 ${
+                simulateRamSpike
+                  ? 'border-[#FBBF24]/50 bg-[#FBBF24]/15 text-[#FBBF24]'
+                  : 'border-white/[0.1] bg-[#222630] text-slate-300 hover:text-white'
+              }`}
+            >
+              {simulateRamSpike ? 'Reset Workload' : 'Simulate High RAM (>85%)'}
+            </button>
+          </div>
+
+          <div className="mt-4 grid grid-cols-1 gap-5 sm:grid-cols-2">
+            {/* CPU + Per-Core Bars */}
+            <div>
+              <div className="flex items-baseline justify-between text-xs">
+                <span className="font-medium text-slate-300">CPU Utilization (8 Cores)</span>
+                <span className="font-mono text-sm font-semibold tabular-nums text-white">
+                  {cpuPct.toFixed(0)}%
+                </span>
+              </div>
+              <div className="mt-2 h-2 w-full overflow-hidden rounded-full bg-[#111318]">
+                <div
+                  className="h-full rounded-full bg-[#60CDFF] transition-all duration-300"
+                  style={{ width: `${Math.min(100, cpuPct)}%` }}
+                />
+              </div>
+
+              <div className="mt-3 grid grid-cols-8 gap-1.5">
+                {perCoreCpu.map((val, idx) => (
+                  <div key={idx} className="space-y-1">
+                    <div className="flex h-7 items-end overflow-hidden rounded-sm bg-[#111318]">
+                      <div
+                        className="w-full bg-[#60CDFF]/80 transition-all duration-300"
+                        style={{ height: `${Math.min(100, Math.max(8, val))}%` }}
+                      />
+                    </div>
+                    <p className="text-center font-mono text-[10px] tabular-nums text-slate-500">
+                      C{idx}
+                    </p>
+                  </div>
+                ))}
+              </div>
+
+              <div className="mt-2.5 flex items-center justify-between">
+                <span className="text-xs text-slate-500">30s CPU history</span>
+                <Sparkline values={cpuHistory} />
+              </div>
+            </div>
+
+            {/* RAM Breakdown + Disk I/O */}
+            <div className="flex flex-col justify-between">
+              <div>
+                <div className="flex items-baseline justify-between text-xs">
+                  <span className="font-medium text-slate-300">Physical Memory</span>
+                  <span
+                    className={`font-mono text-sm font-semibold tabular-nums ${
+                      ramAlertActive ? 'text-[#FBBF24]' : 'text-white'
+                    }`}
+                  >
+                    {ramUsedGb.toFixed(1)} / {ramTotalGb.toFixed(0)} GB ({ramPct.toFixed(0)}%)
+                  </span>
+                </div>
+                <div className="mt-2 flex h-2 w-full overflow-hidden rounded-full bg-[#111318]">
+                  <div
+                    className={`h-full transition-all duration-300 ${
+                      ramAlertActive ? 'bg-[#FBBF24]' : 'bg-[#60CDFF]'
+                    }`}
+                    style={{ width: `${Math.min(100, (ramUsedGb / ramTotalGb) * 100)}%` }}
+                  />
+                  <div
+                    className="h-full bg-slate-600/70 transition-all duration-300"
+                    style={{ width: `${Math.min(100, (standbyGb / ramTotalGb) * 100)}%` }}
+                  />
+                </div>
+                <div className="mt-2 flex items-center justify-between font-mono text-[11px] tabular-nums text-slate-400">
+                  <span>In use: {ramUsedGb.toFixed(1)} GB</span>
+                  <span>Standby: {standbyGb.toFixed(1)} GB</span>
+                  <span>Free: {freeGb.toFixed(1)} GB</span>
+                </div>
+              </div>
+
+              <div className="mt-4 rounded-md border border-white/[0.06] bg-[#13161C] px-3 py-2.5">
+                <div className="flex items-center justify-between text-xs">
+                  <span className="inline-flex items-center gap-1.5 font-medium text-slate-300">
+                    <HardDrive className="h-3.5 w-3.5 text-[#60CDFF]" aria-hidden="true" />
+                    NVMe Disk I/O
+                  </span>
+                  <span className="font-mono text-xs tabular-nums text-slate-200">
+                    {diskReadMbS.toFixed(1)} MB/s R · {diskWriteMbS.toFixed(1)} MB/s W
+                  </span>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        {/* Quick Actions & Context Modes */}
+        <div className="flex flex-col justify-between rounded-lg border border-white/[0.08] bg-[#1A1D24] p-5 lg:col-span-5">
+          <div>
+            <h2 className="text-sm font-semibold text-white">Windows Quick Actions</h2>
+            <p className="mt-0.5 text-xs text-slate-400">
+              Direct OS utilities replacing fragmented Run dialogs
+            </p>
+            <div className="mt-3 grid grid-cols-3 gap-2">
+              <button
+                type="button"
+                onClick={() => onQuickAction('flush_dns')}
+                className="flex flex-col items-start gap-1.5 rounded-md border border-white/[0.08] bg-[#222630] p-2.5 text-left text-xs font-medium text-slate-200 transition-colors hover:border-[#60CDFF]/40 hover:text-white"
+              >
+                <Wifi className="h-3.5 w-3.5 text-[#60CDFF]" aria-hidden="true" />
+                <span>Flush DNS</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => onQuickAction('restart_explorer')}
+                className="flex flex-col items-start gap-1.5 rounded-md border border-white/[0.08] bg-[#222630] p-2.5 text-left text-xs font-medium text-slate-200 transition-colors hover:border-[#60CDFF]/40 hover:text-white"
+              >
+                <RefreshCw className="h-3.5 w-3.5 text-[#60CDFF]" aria-hidden="true" />
+                <span>Restart Shell</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => onQuickAction('clear_clipboard')}
+                className="flex flex-col items-start gap-1.5 rounded-md border border-white/[0.08] bg-[#222630] p-2.5 text-left text-xs font-medium text-slate-200 transition-colors hover:border-[#60CDFF]/40 hover:text-white"
+              >
+                <Clipboard className="h-3.5 w-3.5 text-[#60CDFF]" aria-hidden="true" />
+                <span>Clear Clipboard</span>
+              </button>
+            </div>
+          </div>
+
+          <div className="mt-4 border-t border-white/[0.06] pt-3.5">
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-medium text-slate-300">Context Mode</span>
+              <span className="text-xs text-slate-500">Applies safeguard rules</span>
+            </div>
+            <div className="mt-2 grid grid-cols-4 gap-1.5 rounded-md bg-[#111318] p-1">
+              {(
+                [
+                  { id: 'normal', label: 'Standard' },
+                  { id: 'focus', label: 'Focus' },
+                  { id: 'meeting', label: 'Meeting' },
+                  { id: 'dev', label: 'Dev Reset' },
+                ] as { id: ContextModeId; label: string }[]
+              ).map((m) => (
+                <button
+                  key={m.id}
+                  type="button"
+                  onClick={() => onApplyContextMode(m.id)}
+                  className={`rounded px-2 py-1.5 text-xs font-medium whitespace-nowrap transition-colors ${
+                    contextMode === m.id
+                      ? 'bg-[#222630] text-[#60CDFF]'
+                      : 'text-slate-400 hover:text-slate-200'
+                  }`}
+                >
+                  {m.label}
+                </button>
+              ))}
+            </div>
+          </div>
+        </div>
+      </section>
+
+      {/* Split Utility Cockpit: Left = Scan-First Cleaner with Expandable File Trees, Right = Grouped Active App Manager */}
+      <section className="grid h-[653.047px] grid-cols-1 items-start gap-5 lg:grid-cols-12">
+        {/* Left Pane: Scan-to-Clean */}
+        <div className="h-[653.047px] rounded-lg border border-white/[0.08] bg-[#1A1D24] p-5 lg:col-span-5">
+          <div className="flex items-center justify-between gap-4 border-b border-white/[0.06] pb-3.5">
+            <div>
+              <h2 className="text-base font-semibold text-white">Scan-to-Clean Storage</h2>
+              <p className="text-xs text-slate-400">
+                Scan → Expand paths → Confirm before deletion
+              </p>
+            </div>
+          </div>
+
+          <div className="mt-3 max-h-[380px] divide-y divide-white/[0.05] overflow-y-auto pr-1">
+            {targets.map((target) => {
+              const browserRunning = Boolean(
+                target.browserExe && runningExes.has(target.browserExe.toLowerCase())
+              );
+              const isExpanded = Boolean(expandedTargets[target.id]);
+              return (
+                <div key={target.id} className="py-2.5">
+                  <div className="flex items-start justify-between gap-2">
+                    <label className="flex flex-1 cursor-pointer items-start gap-2.5">
+                      <input
+                        type="checkbox"
+                        checked={target.enabled}
+                        onChange={() => onToggleTarget(target.id)}
+                        className="mt-0.5 h-4 w-4 rounded border-white/20 bg-[#111318] accent-[#60CDFF]"
+                      />
+                      <div className="min-w-0 flex-1">
+                        <div className="flex flex-wrap items-center gap-1.5 text-sm font-medium text-slate-100">
+                          <span>{target.label}</span>
+                          {target.defaultUncheckedTooltip && (
+                            <span
+                              title={target.defaultUncheckedTooltip}
+                              className="inline-flex items-center gap-1 text-xs font-normal text-[#FBBF24]"
+                            >
+                              <Info className="h-3.5 w-3.5" aria-hidden="true" />
+                              <span>Optional</span>
+                            </span>
+                          )}
+                        </div>
+                        <p className="mt-0.5 text-xs text-slate-400">
+                          {target.pathHint}
+                          {target.requiresAdmin && ' · Admin UAC'}
+                          {target.irreversible && ' · Irreversible'}
+                        </p>
+                        {target.profiles && (
+                          <p className="mt-0.5 text-xs text-slate-500">
+                            Profiles: {target.profiles.join(', ')}
+                            {browserRunning && (
+                              <span className="text-[#FBBF24]"> · Blocked (running)</span>
+                            )}
+                          </p>
+                        )}
+                      </div>
+                    </label>
+
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <span className="font-mono text-xs font-medium tabular-nums text-slate-300">
+                        {formatSize(target.estimatedMb)}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => toggleExpandTarget(target.id)}
+                        aria-label={`Inspect ${target.label} paths`}
+                        className="rounded p-1 text-slate-400 hover:bg-white/[0.06] hover:text-white"
+                      >
+                        {isExpanded ? (
+                          <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
+                        ) : (
+                          <ChevronRight className="h-3.5 w-3.5" aria-hidden="true" />
+                        )}
+                      </button>
+                    </div>
+                  </div>
+
+                  {isExpanded && (
+                    <div className="mt-2 ml-6 space-y-1 rounded border border-white/[0.06] bg-[#111318] p-2.5">
+                      {target.previewItems.map((item) => (
+                        <div
+                          key={item.path}
+                          className="flex items-center justify-between gap-2 text-[11px]"
+                        >
+                          <span className="inline-flex min-w-0 items-center gap-1.5 font-mono text-slate-300">
+                            {item.kind === 'dir' ? (
+                              <Folder className="h-3 w-3 shrink-0 text-[#60CDFF]" aria-hidden="true" />
+                            ) : (
+                              <File className="h-3 w-3 shrink-0 text-slate-400" aria-hidden="true" />
+                            )}
+                            <span className="truncate">{item.path}</span>
+                          </span>
+                          <span className="font-mono tabular-nums shrink-0">
+                            {item.kind === 'reparse_skipped' ? (
+                              <span className="text-[#FBBF24]">REPARSE SKIPPED</span>
+                            ) : item.kind === 'locked' ? (
+                              <span className="text-slate-500">LOCKED</span>
+                            ) : (
+                              <span className="text-slate-400">{formatSize(item.sizeMb)}</span>
+                            )}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+
+          {/* Scan Summary & Running Browser Guard */}
+          <div className="mt-4 rounded-md border border-white/[0.07] bg-[#13161C] p-3.5">
+            {!scanReport && !lastCleanSummary && (
+              <p className="text-xs text-slate-400">
+                Select targets above and run <strong className="text-slate-200">Scan System</strong>{' '}
+                to preview reclaimable bytes, reparse points, and expandable file trees.
+              </p>
+            )}
+
+            {scanReport && (
+              <div className="space-y-2 text-xs">
+                <div className="flex items-center justify-between">
+                  <span className="font-medium text-[#60CDFF]">
+                    Scan ready ({scanReport.scannedAt})
+                  </span>
+                  <span className="font-mono font-semibold tabular-nums text-white">
+                    {formatSize(scanReport.totalReclaimableMb)} reclaimable
+                  </span>
+                </div>
+                <p className="text-slate-400">
+                  {scanReport.totalFiles.toLocaleString()} files queued ·{' '}
+                  {scanReport.totalReparseSkipped} NTFS reparse points skipped safely
+                  {scanReport.requiresAdminClean && ' · Admin UAC worker queued'}
+                </p>
+                {scanReport.blockedBrowsers.length > 0 && (
+                  <div className="mt-2 rounded border border-[#FBBF24]/30 bg-[#FBBF24]/10 p-2.5 text-[#FDE68A]">
+                    <p className="font-medium">
+                      Running browsers detected: {scanReport.blockedBrowsers.join(', ')}
+                    </p>
+                    <p className="mt-0.5 text-[11px] text-[#FDE68A]/85">
+                      Active browser locks block cache cleanup unless closed gracefully first.
+                    </p>
+                    <button
+                      type="button"
+                      onClick={onCloseRunningBrowsersAndRescan}
+                      className="mt-2 rounded bg-[#FBBF24] px-2.5 py-1 text-[11px] font-semibold text-[#111318] hover:bg-[#FCD34D]"
+                    >
+                      Close Browsers Gracefully & Rescan
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {lastCleanSummary && (
+              <div className="mt-2 flex items-start gap-2 text-xs text-[#34D399]">
+                <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                <span>{lastCleanSummary}</span>
+              </div>
+            )}
+          </div>
+
+          <div className="mt-4 flex items-center gap-3">
+            <button
+              type="button"
+              onClick={onScanSystem}
+              disabled={isScanning || isCleaning || selectedTargets.length === 0}
+              className="flex-1 rounded-md border border-white/[0.12] bg-[#222630] px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-[#2B303D] disabled:opacity-50"
+            >
+              {isScanning ? 'Scanning...' : 'Scan System'}
+            </button>
+            <button
+              type="button"
+              onClick={openConfirmCleanModal}
+              disabled={!scanReport || isCleaning || selectedTargets.length === 0}
+              className="flex-1 rounded-md bg-[#60CDFF] px-4 py-2 text-xs font-semibold text-[#0B1117] transition-colors hover:bg-[#7DD8FF] disabled:opacity-40"
+            >
+              {isCleaning ? 'Cleaning...' : 'Confirm Clean'}
+            </button>
+          </div>
+        </div>
+
+        {/* Right Pane: Grouped Active App Manager */}
+        <div className="rounded-lg border border-white/[0.08] bg-[#1A1D24] p-5 lg:col-span-7">
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/[0.06] pb-3.5">
+            <div>
+              <h2 className="text-base font-semibold text-white">Active App Manager</h2>
+              <p className="text-xs text-slate-400">
+                Visible Win32 &amp; uncloaked UWP windows grouped by process · ApplicationFrameHost
+                shielded
+              </p>
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={onResetDemoApps}
+                className="inline-flex items-center gap-1.5 rounded-md border border-white/[0.08] bg-[#222630] px-2.5 py-1.5 text-xs text-slate-300 hover:text-white"
+              >
+                <RotateCcw className="h-3 w-3" aria-hidden="true" />
+                Reset Apps
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowPanicModal(true)}
+                disabled={closableApps.length === 0}
+                className="inline-flex items-center gap-1.5 rounded-md border border-[#F87171]/35 bg-[#F87171]/12 px-3 py-1.5 text-xs font-semibold text-[#FCA5A5] transition-colors hover:bg-[#F87171]/20 disabled:opacity-40"
+              >
+                <XCircle className="h-3.5 w-3.5" aria-hidden="true" />
+                Close All Apps ({closableApps.length})
+              </button>
+            </div>
+          </div>
+
+          <div className="mt-3.5 flex flex-wrap items-center justify-between gap-3">
+            <div className="relative min-w-[220px] flex-1">
+              <Search
+                className="pointer-events-none absolute top-1/2 left-3 h-3.5 w-3.5 -translate-y-1/2 text-slate-500"
+                aria-hidden="true"
+              />
+              <input
+                type="text"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="Search visible desktop apps or executables..."
+                className="w-full rounded-md border border-white/[0.08] bg-[#111318] py-1.5 pr-3 pl-8 text-xs text-slate-100 placeholder:text-slate-500 focus:border-[#60CDFF] focus:outline-none"
+              />
+            </div>
+
+            <div className="flex items-center gap-1 rounded-md bg-[#111318] p-1">
+              {(
+                [
+                  { id: 'ram', label: 'Memory' },
+                  { id: 'name', label: 'Name' },
+                  { id: 'processes', label: 'Processes' },
+                ] as { id: SortKey; label: string }[]
+              ).map((s) => (
+                <button
+                  key={s.id}
+                  type="button"
+                  onClick={() => setSortBy(s.id)}
+                  className={`rounded px-2.5 py-1 text-xs font-medium transition-colors ${
+                    sortBy === s.id
+                      ? 'bg-[#222630] text-[#60CDFF]'
+                      : 'text-slate-400 hover:text-slate-200'
+                  }`}
+                >
+                  {s.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="mt-3 max-h-[455px] divide-y divide-white/[0.05] overflow-y-auto pr-1">
+            {filteredApps.length === 0 ? (
+              <div className="py-12 text-center">
+                <p className="text-sm text-slate-300">No matching desktop applications</p>
+                <p className="mt-1 text-xs text-slate-500">
+                  Clear your search filter or click Reset Apps to restore sample desktop tasks.
+                </p>
+              </div>
+            ) : (
+              filteredApps.map((app) => {
+                const isWhitelisted = whitelistSet.has(app.exeName.toLowerCase());
+                return (
+                  <div
+                    key={app.id}
+                    className="flex items-center justify-between gap-4 py-2.5 transition-colors hover:bg-white/[0.02]"
+                  >
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-2">
+                        <span className="truncate text-sm font-medium text-slate-100">
+                          {app.displayName}
+                        </span>
+                        {app.isUwp && (
+                          <span className="text-[11px] font-medium text-[#60CDFF]">UWP</span>
+                        )}
+                        {app.hasUnsavedWork && (
+                          <span className="text-[11px] font-medium text-[#FBBF24]">
+                            Unsaved draft
+                          </span>
+                        )}
+                      </div>
+                      <p className="truncate text-xs text-slate-500">
+                        <span className="font-mono">{app.exeName}</span>
+                        {' · '}
+                        <span className="tabular-nums">
+                          {app.processCount} {app.processCount === 1 ? 'process' : 'processes'}
+                        </span>
+                        {' · '}
+                        <span className="tabular-nums">{app.hwndCount} HWND</span>
+                      </p>
+                    </div>
+
+                    <div className="flex items-center gap-4 shrink-0">
+                      <span className="w-20 text-right font-mono text-xs font-medium tabular-nums text-slate-200">
+                        {formatSize(app.ramMb)}
+                      </span>
+
+                      {isWhitelisted ? (
+                        <span className="inline-flex w-28 items-center justify-end gap-1.5 text-xs font-medium text-[#34D399]">
+                          <Shield className="h-3.5 w-3.5" aria-hidden="true" />
+                          <span>Protected</span>
+                        </span>
+                      ) : app.closeState === 'closing_graceful' ? (
+                        <span className="w-28 text-right text-xs text-[#60CDFF]">
+                          WM_CLOSE (3s)...
+                        </span>
+                      ) : app.closeState === 'awaiting_force' ? (
+                        <button
+                          type="button"
+                          onClick={() => onForceTerminateApp(app.id)}
+                          className="w-28 rounded border border-[#F87171]/50 bg-[#F87171]/15 px-2.5 py-1 text-xs font-semibold text-[#FCA5A5] hover:bg-[#F87171]/25"
+                        >
+                          Force Kill
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => onGracefulCloseApp(app.id)}
+                          className="w-28 rounded border border-white/[0.1] bg-[#222630] px-3 py-1 text-xs font-medium text-slate-200 transition-colors hover:border-white/20 hover:bg-[#2C313E] hover:text-white"
+                        >
+                          End Task
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                );
+              })
+            )}
+          </div>
+        </div>
+      </section>
+
+      {/* Confirm Clean Modal */}
+      {showCleanModal && scanReport && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="confirm-clean-title"
+        >
+          <div className="w-full max-w-lg rounded-lg border border-white/[0.12] bg-[#1A1D24] p-6">
+            <h3 id="confirm-clean-title" className="text-base font-semibold text-white">
+              Confirm Cleanup Action
+            </h3>
+            <p className="mt-1 text-xs text-slate-400">
+              Review selected storage targets before executing file deletion.
+            </p>
+
+            <div className="mt-4 max-h-48 divide-y divide-white/[0.06] overflow-y-auto rounded-md border border-white/[0.08] bg-[#111318] px-3">
+              {selectedTargets.map((t) => (
+                <div key={t.id} className="flex items-center justify-between py-2 text-xs">
+                  <span className="text-slate-200">
+                    {t.label}
+                    {t.requiresAdmin && (
+                      <span className="ml-1.5 text-[#FBBF24]">(Elevated UAC)</span>
+                    )}
+                  </span>
+                  <span className="font-mono tabular-nums text-slate-300">
+                    {formatSize(t.estimatedMb)}
+                  </span>
+                </div>
+              ))}
+            </div>
+
+            {hasAdminSelected && (
+              <div className="mt-3 flex items-start gap-2 rounded-md border border-[#60CDFF]/25 bg-[#60CDFF]/10 p-2.5 text-xs text-[#BAE6FD]">
+                <Lock className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                <span>
+                  Admin targets trigger a silent headless UAC worker (
+                  <code className="font-mono">--clean-elevated</code>) via{' '}
+                  <code className="font-mono">ShellExecuteW(&quot;runas&quot;)</code>.
+                </span>
+              </div>
+            )}
+
+            {blockedSelectedBrowsers.length > 0 && (
+              <div className="mt-3 rounded-md border border-[#FBBF24]/30 bg-[#FBBF24]/10 p-3 text-xs text-[#FDE68A]">
+                <p className="font-medium">
+                  Running browser lock: {blockedSelectedBrowsers.map((b) => b.label).join(', ')}
+                </p>
+                <label className="mt-2 flex cursor-pointer items-center gap-2">
+                  <input
+                    type="checkbox"
+                    checked={skipRunningBrowsers}
+                    onChange={(e) => setSkipRunningBrowsers(e.target.checked)}
+                    className="h-3.5 w-3.5 accent-[#FBBF24]"
+                  />
+                  <span>Skip locked files inside running browsers instead of closing them</span>
+                </label>
+              </div>
+            )}
+
+            {hasRecycleSelected && (
+              <div className="mt-3 rounded-md border border-[#F87171]/35 bg-[#F87171]/10 p-3 text-xs text-[#FECACA]">
+                <div className="flex items-center gap-1.5 font-semibold">
+                  <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>Irreversible Recycle Bin Purge</span>
+                </div>
+                <label className="mt-2 flex cursor-pointer items-center gap-2">
+                  <input
+                    type="checkbox"
+                    checked={recycleDoubleConfirmed}
+                    onChange={(e) => setRecycleDoubleConfirmed(e.target.checked)}
+                    className="h-3.5 w-3.5 accent-[#F87171]"
+                  />
+                  <span>
+                    I understand emptying the Recycle Bin via SHEmptyRecycleBinW cannot be undone.
+                  </span>
+                </label>
+              </div>
+            )}
+
+            <div className="mt-5 flex justify-end gap-2.5">
+              <button
+                type="button"
+                onClick={() => setShowCleanModal(false)}
+                className="rounded-md border border-white/[0.1] bg-[#222630] px-4 py-2 text-xs font-medium text-slate-300 hover:text-white"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={hasRecycleSelected && !recycleDoubleConfirmed}
+                onClick={() => {
+                  setShowCleanModal(false);
+                  onExecuteClean(skipRunningBrowsers);
+                }}
+                className="rounded-md bg-[#60CDFF] px-4 py-2 text-xs font-semibold text-[#0B1117] hover:bg-[#7DD8FF] disabled:opacity-40"
+              >
+                Execute Clean
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Guarded Close All Apps Confirmation Modal */}
+      {showPanicModal && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="panic-modal-title"
+        >
+          <div className="w-full max-w-lg rounded-lg border border-white/[0.12] bg-[#1A1D24] p-6">
+            <div className="flex items-start gap-3">
+              <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 text-[#FBBF24]" aria-hidden="true" />
+              <div>
+                <h3 id="panic-modal-title" className="text-base font-semibold text-white">
+                  Confirm Close All Non-Protected Apps
+                </h3>
+                <p className="mt-1 text-xs text-slate-300">
+                  WinPulse will send graceful <code className="font-mono">WM_CLOSE</code> requests
+                  with a 3-second grace window. Unsaved changes in open applications may be lost if
+                  forced to close later.
+                </p>
+              </div>
+            </div>
+
+            <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <div className="rounded-md border border-white/[0.08] bg-[#111318] p-3">
+                <p className="text-xs font-semibold text-[#FCA5A5]">
+                  Closing Gracefully ({closableApps.length})
+                </p>
+                <ul className="mt-2 space-y-1 text-xs text-slate-300">
+                  {closableApps.map((a) => (
+                    <li key={a.id} className="truncate">
+                      {a.displayName}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+              <div className="rounded-md border border-white/[0.08] bg-[#111318] p-3">
+                <p className="text-xs font-semibold text-[#34D399]">
+                  Protected &amp; Kept Open ({protectedApps.length})
+                </p>
+                <ul className="mt-2 space-y-1 text-xs text-slate-400">
+                  {protectedApps.map((a) => (
+                    <li key={a.id} className="truncate">
+                      {a.displayName}
+                    </li>
+                  ))}
+                  <li className="truncate text-slate-500">+ Core Windows &amp; ApplicationFrameHost</li>
+                </ul>
+              </div>
+            </div>
+
+            <div className="mt-5 flex justify-end gap-2.5">
+              <button
+                type="button"
+                onClick={() => setShowPanicModal(false)}
+                className="rounded-md border border-white/[0.1] bg-[#222630] px-4 py-2 text-xs font-medium text-slate-300 hover:text-white"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setShowPanicModal(false);
+                  onCloseAllApps();
+                }}
+                className="inline-flex items-center gap-1.5 rounded-md bg-[#F87171] px-4 py-2 text-xs font-semibold text-[#111318] hover:bg-[#FCA5A5]"
+              >
+                <Terminal className="h-3.5 w-3.5" aria-hidden="true" />
+                Send WM_CLOSE to {closableApps.length} Apps
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

@@ -1,0 +1,6 @@
+{
+  "name": "WinPulse",
+  "description": "Unified Windows 11 Fluent Dark system monitor, active app manager, and safe PC cleaner with downloadable native Python/PyQt6 suite.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
