@@ -32,7 +32,7 @@ export function SafeguardsView({
   const whitelistSet = new Set(whitelist.map((w) => w.toLowerCase()));
 
   return (
-    <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
+    <div className="grid grid-cols-1 items-start gap-6 lg:grid-cols-12">
       {/* User Safeguard Whitelist */}
       <section className="rounded-lg border border-white/[0.08] bg-[#1A1D24] p-5 lg:col-span-6">
         <div className="flex items-start justify-between gap-4 border-b border-white/[0.06] pb-4">

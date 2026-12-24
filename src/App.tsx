@@ -1,4 +1,5 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { AppNavigation } from './components/AppNavigation';
 import { CockpitView } from './components/CockpitView';
 import { SafeguardsView } from './components/SafeguardsView';
 import { StartupAuditView } from './components/StartupAuditView';
@@ -25,6 +26,34 @@ import { isClosableApp } from './utils/protection';
 
 const STORAGE_KEY = 'winpulse_preview_v2';
 const RAM_ALERT_SUSTAINED_MS = 30_000;
+
+const PAGE_META: Record<NavTab, { eyebrow: string; title: string; description: string }> = {
+  cockpit: {
+    eyebrow: 'Monitor',
+    title: 'Processes & performance',
+    description: 'A Task Manager–style view of simulated CPU, memory, disk, and active applications.',
+  },
+  safeguards: {
+    eyebrow: 'Protection',
+    title: 'Process safeguards',
+    description: 'Manage the applications that WinPulse keeps out of destructive actions.',
+  },
+  tray: {
+    eyebrow: 'Automation',
+    title: 'Quick modes',
+    description: 'Preview context profiles and the system tray experience.',
+  },
+  startup: {
+    eyebrow: 'Configuration',
+    title: 'Startup & audit',
+    description: 'Review startup preferences, alert thresholds, and simulated audit events.',
+  },
+  native: {
+    eyebrow: 'Windows package',
+    title: 'Native application files',
+    description: 'Inspect the Python, Win32, and packaging sources used to build the Windows app.',
+  },
+};
 const NativeAppView = lazy(async () => {
   const module = await import('./components/NativeAppView');
   return { default: module.NativeAppView };
@@ -433,14 +462,33 @@ export default function App() {
   };
 
   return (
-    <div className="min-h-screen bg-[#000000] text-[#F1F5F9]">
+    <div className="app-shell">
       <TopBar activeTab={activeTab} onSelectTab={setActiveTab} onDownloadBundle={handleDownloadBundle} downloading={downloadingZip} />
-      <div className="border-b border-[#FBBF24]/20 bg-[#FBBF24]/[0.06] px-6 py-2 text-center text-[11px] text-[#FDE68A]">
-        {PREVIEW_MODE_LABEL} · v{APP_VERSION} · no OS process, file, registry, clipboard, or Windows service action is performed here.
-      </div>
-      {storageWarning && <div role="alert" className="bg-[#F87171]/10 px-6 py-2 text-center text-xs text-[#FCA5A5]">{storageWarning}</div>}
+      <div className="app-layout">
+        <AppNavigation activeTab={activeTab} onSelectTab={setActiveTab} />
+        <main className="app-main">
+          <div className="preview-banner">
+            <span className="preview-banner-dot" aria-hidden="true" />
+            <span>{PREVIEW_MODE_LABEL} · v{APP_VERSION} · no OS process, file, registry, clipboard, or Windows service action is performed here.</span>
+          </div>
+          {storageWarning && <div role="alert" className="storage-alert">{storageWarning}</div>}
 
-      <main className="mx-auto max-w-[1400px] bg-[#000000] px-6 py-6">
+          <div className="app-content">
+            <div className="page-heading">
+              <div>
+                <p className="page-eyebrow">{PAGE_META[activeTab].eyebrow}</p>
+                <h1>{PAGE_META[activeTab].title}</h1>
+                <p>{PAGE_META[activeTab].description}</p>
+              </div>
+              <div className="page-heading-actions">
+                <span className="status-pill status-preview"><span className="status-dot" aria-hidden="true" /> Demo data</span>
+                {activeTab === 'cockpit' && (
+                  <button type="button" className="button button-secondary" onClick={() => setActiveTab('startup')}>
+                    Alert settings
+                  </button>
+                )}
+              </div>
+            </div>
         {activeTab === 'cockpit' && (
           <CockpitView
             cpuPct={cpuPct} perCoreCpu={perCoreCpu} perCoreFreqGhz={perCoreFreqGhz}
@@ -520,9 +568,11 @@ export default function App() {
             <NativeAppView onDownloadBundle={handleDownloadBundle} downloading={downloadingZip} />
           </Suspense>
         )}
-      </main>
+          </div>
+        </main>
+      </div>
 
-      {toast && <div role="status" className="fixed right-6 bottom-6 z-50 rounded-md border border-[#60CDFF]/40 bg-[#1A1D24] px-4 py-2.5 text-xs font-medium text-white shadow-lg">{toast}</div>}
+      {toast && <div role="status" className="app-toast">{toast}</div>}
     </div>
   );
 }

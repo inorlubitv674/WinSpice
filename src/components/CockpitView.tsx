@@ -1,7 +1,9 @@
 import { useMemo, useState } from 'react';
+import type { ReactNode } from 'react';
 import {
   AlertTriangle,
   CheckCircle2,
+  Cpu,
   ChevronDown,
   ChevronRight,
   Clipboard,
@@ -10,6 +12,8 @@ import {
   HardDrive,
   Info,
   Lock,
+  MemoryStick,
+  Monitor,
   RefreshCw,
   RotateCcw,
   Search,
@@ -108,6 +112,35 @@ function Sparkline({ values }: { values: number[] }) {
         points={points}
       />
     </svg>
+  );
+}
+
+interface MetricCardProps {
+  label: string;
+  value: string;
+  detail: string;
+  icon: ReactNode;
+  progress?: number;
+  warning?: boolean;
+}
+
+function MetricCard({ label, value, detail, icon, progress, warning = false }: MetricCardProps) {
+  const normalizedProgress = progress === undefined ? undefined : Math.max(0, Math.min(100, progress));
+  return (
+    <article className={`metric-card ${warning ? 'is-warning' : ''}`}>
+      <div className="metric-card-top">
+        <span className="metric-icon">{icon}</span>
+        <span className="metric-label">{label}</span>
+        <span className="metric-live">DEMO</span>
+      </div>
+      <div className="metric-value">{value}</div>
+      <p className="metric-detail">{detail}</p>
+      {normalizedProgress !== undefined && (
+        <div className="metric-track" aria-hidden="true">
+          <div className="metric-fill" style={{ width: `${normalizedProgress}%` }} />
+        </div>
+      )}
+    </article>
   );
 }
 
@@ -214,13 +247,45 @@ export function CockpitView({
   };
 
   return (
-    <div className="space-y-6">
+    <div className="cockpit-view space-y-5">
+      <div className="metric-grid" role="group" aria-label="Simulated system metrics">
+        <MetricCard
+          label="CPU"
+          value={`${cpuPct.toFixed(0)}%`}
+          detail={`${perCoreCpu.length} logical cores · peak ${peakText(perCorePeakFreqGhz)}`}
+          icon={<Cpu size={15} strokeWidth={1.8} aria-hidden="true" />}
+          progress={cpuPct}
+          warning={cpuAlertActive}
+        />
+        <MetricCard
+          label="Memory"
+          value={`${ramPct.toFixed(0)}%`}
+          detail={`${ramUsedGb.toFixed(1)} of ${ramTotalGb.toFixed(0)} GB used`}
+          icon={<MemoryStick size={15} strokeWidth={1.8} aria-hidden="true" />}
+          progress={ramPct}
+          warning={ramAlertActive}
+        />
+        <MetricCard
+          label="Disk I/O"
+          value={`${(diskReadMbS + diskWriteMbS).toFixed(1)} MB/s`}
+          detail={`${diskReadMbS.toFixed(1)} read · ${diskWriteMbS.toFixed(1)} write`}
+          icon={<HardDrive size={15} strokeWidth={1.8} aria-hidden="true" />}
+          warning={diskAlertActive}
+        />
+        <MetricCard
+          label="Active apps"
+          value={`${apps.length}`}
+          detail={`${closableApps.length} closable · ${protectedApps.length} protected`}
+          icon={<Shield size={15} strokeWidth={1.8} aria-hidden="true" />}
+        />
+      </div>
+
       {/* Top Telemetry (Per-Core CPU, Memory Breakdown, Disk I/O) & Quick Actions Strip */}
       <section className="grid grid-cols-1 gap-4 lg:grid-cols-12">
         <div className="rounded-lg border border-white/[0.08] bg-[#1A1D24] p-5 lg:col-span-7">
           <div className="flex flex-wrap items-center justify-between gap-4 border-b border-white/[0.06] pb-3.5">
             <div>
-              <h1 className="text-base font-semibold text-white">System Overview</h1>
+              <h1 className="card-title">Performance overview</h1>
               <p className="text-xs text-slate-400">
                 Demo telemetry · {(PREVIEW_POLL_INTERVAL_MS / 1000).toFixed(0)}s polling ·{' '}
                 {msixPackagedMode ? 'MSIX identity simulation' : 'Unpackaged identity simulation'} ·
@@ -444,7 +509,7 @@ export function CockpitView({
         {/* Quick Actions & Context Modes */}
         <div className="flex flex-col justify-between rounded-lg border border-white/[0.08] bg-[#1A1D24] p-5 lg:col-span-5">
           <div>
-            <h2 className="text-sm font-semibold text-white">Windows Quick Actions (preview only)</h2>
+            <h2 className="card-title">Quick actions</h2>
             <p className="mt-0.5 text-xs text-slate-400">
               Buttons explain that the browser cannot execute Windows OS utilities
             </p>
@@ -514,7 +579,7 @@ export function CockpitView({
         <div className="flex flex-col rounded-lg border border-white/[0.08] bg-[#1A1D24] p-5 lg:col-span-5 lg:h-[660px]">
           <div className="flex shrink-0 items-center justify-between gap-4 border-b border-white/[0.06] pb-3.5">
             <div>
-              <h2 className="text-base font-semibold text-white">Scan-to-Clean Storage</h2>
+              <h2 className="card-title">Storage cleanup</h2>
               <p className="text-xs text-slate-400">
                 Scan → Expand paths → Confirm before deletion
               </p>
@@ -700,7 +765,7 @@ export function CockpitView({
         <div className="flex flex-col rounded-lg border border-white/[0.08] bg-[#1A1D24] p-5 lg:col-span-7 lg:h-[660px]">
           <div className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-white/[0.06] pb-3.5">
             <div>
-              <h2 className="text-base font-semibold text-white">Active App Manager</h2>
+              <h2 className="card-title">Active processes</h2>
               <p className="text-xs text-slate-400">
                 Demo Win32 &amp; UWP apps · protection policy mirrors the native app; no live window enumeration here
               </p>
@@ -765,7 +830,12 @@ export function CockpitView({
             </div>
           </div>
 
-          <div className="mt-3 min-h-0 flex-1 divide-y divide-white/[0.05] overflow-y-auto pr-1">
+          <div className="process-table-header">
+            <span>Application</span>
+            <span>Memory</span>
+            <span>Status / action</span>
+          </div>
+          <div className="process-table mt-3 min-h-0 flex-1 overflow-y-auto pr-1">
             {filteredApps.length === 0 ? (
               <div className="py-12 text-center">
                 <p className="text-sm text-slate-300">No matching desktop applications</p>
@@ -780,10 +850,13 @@ export function CockpitView({
                 return (
                   <div
                     key={app.id}
-                    className="flex items-center justify-between gap-4 py-2.5 transition-colors hover:bg-white/[0.02]"
+                    className="process-row"
                   >
-                    <div className="min-w-0 flex-1">
+                    <div className="process-row-name min-w-0">
                       <div className="flex items-center gap-2">
+                        <span className={`app-avatar app-avatar-${app.category}`} title={app.exePath}>
+                          <Monitor size={14} strokeWidth={1.8} aria-hidden="true" />
+                        </span>
                         <span className="truncate text-sm font-medium text-slate-100">
                           {app.displayName}
                         </span>
@@ -807,9 +880,12 @@ export function CockpitView({
                       </p>
                     </div>
 
-                    <div className="flex items-center gap-4 shrink-0">
-                      <span className="w-20 text-right font-mono text-xs font-medium tabular-nums text-slate-200">
-                        {formatSize(app.ramMb)}
+                    <div className="process-row-metrics">
+                      <span className="process-memory">
+                        <span className="process-memory-value">{formatSize(app.ramMb)}</span>
+                        <span className="process-memory-track" aria-hidden="true">
+                          <span style={{ width: `${Math.min(100, (app.ramMb / 1600) * 100)}%` }} />
+                        </span>
                       </span>
 
                       {isProtected ? (

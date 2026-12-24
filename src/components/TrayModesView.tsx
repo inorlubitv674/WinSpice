@@ -61,7 +61,7 @@ export function TrayModesView({
   onOpenCockpit,
 }: TrayModesViewProps) {
   return (
-    <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
+    <div className="grid grid-cols-1 items-start gap-6 lg:grid-cols-12">
       {/* Left: Context-Aware Mode Profiles */}
       <section className="rounded-lg border border-white/[0.08] bg-[#1A1D24] p-5 lg:col-span-6">
         <div className="border-b border-white/[0.06] pb-4">

@@ -58,7 +58,7 @@ export function StartupAuditView({
   };
 
   return (
-    <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
+    <div className="grid grid-cols-1 items-start gap-6 lg:grid-cols-12">
       {/* Startup Configuration, MSIX Identity & Alert Thresholds */}
       <section className="space-y-5 rounded-lg border border-white/[0.08] bg-[#1A1D24] p-5 lg:col-span-5">
         <div className="border-b border-white/[0.06] pb-4">
