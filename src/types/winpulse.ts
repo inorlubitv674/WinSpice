@@ -13,7 +13,12 @@ export interface DesktopApp {
   isUwp: boolean;
   hasUnsavedWork?: boolean;
   category: 'browser' | 'dev' | 'chat' | 'media' | 'utility';
-  closeState?: 'idle' | 'closing_graceful' | 'awaiting_force';
+  closeState?: 'idle' | 'closing_graceful' | 'awaiting_force' | 'force_terminating';
+  /** Demo identity fields make stale/protected behavior visible in the preview. */
+  pid?: number;
+  createTime?: number;
+  identityVerified?: boolean;
+  isElevated?: boolean;
 }
 
 export interface ScanPreviewItem {
@@ -51,7 +56,7 @@ export interface StartupEntry {
 export interface AuditLogEntry {
   id: string;
   timestamp: string;
-  level: 'INFO' | 'WARN' | 'ACTION';
+  level: 'INFO' | 'WARN' | 'ERROR' | 'ACTION';
   category: 'CLEAN' | 'APP_CLOSE' | 'UAC' | 'QUICK_ACTION' | 'SAFEGUARD' | 'STARTUP';
   message: string;
 }
@@ -64,6 +69,10 @@ export interface ScanReport {
   totalReparseSkipped: number;
   blockedBrowsers: string[];
   requiresAdminClean: boolean;
+  errors: string[];
+  /** Identifies the immutable scan snapshot used by Confirm Clean. */
+  manifestId: number;
+  isPreview: boolean;
 }
 
 export interface AlertThresholds {

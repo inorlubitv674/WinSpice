@@ -1,5 +1,6 @@
 import { Download } from 'lucide-react';
 import type { NavTab } from '../types/winpulse';
+import { APP_VERSION } from '../data/constants';
 
 interface TopBarProps {
   activeTab: NavTab;
@@ -25,7 +26,7 @@ export function TopBar({ activeTab, onSelectTab, onDownloadBundle, downloading }
           onClick={() => onSelectTab('cockpit')}
           className="font-[var(--font-display)] text-lg font-semibold tracking-tight text-white whitespace-nowrap shrink-0 focus-visible:outline-2 focus-visible:outline-[#60CDFF]"
         >
-          WinPulse
+          WinPulse <span className="ml-1 text-[10px] font-normal text-slate-500">v{APP_VERSION}</span>
         </button>
 
         <nav className="flex items-center gap-6 overflow-x-auto" aria-label="Primary navigation">
@@ -52,7 +53,15 @@ export function TopBar({ activeTab, onSelectTab, onDownloadBundle, downloading }
           })}
         </nav>
 
-        <div className="shrink-0">
+        <div className="flex shrink-0 items-center gap-2">
+          <a
+            href="/WinPulse-Setup.exe"
+            download
+            className="inline-flex items-center gap-1.5 rounded-md border border-[#60CDFF]/30 px-3 py-2 text-xs font-semibold text-[#60CDFF] whitespace-nowrap hover:bg-[#60CDFF]/10"
+          >
+            <Download className="h-3.5 w-3.5" aria-hidden="true" />
+            Windows .exe
+          </a>
           <button
             type="button"
             onClick={onDownloadBundle}

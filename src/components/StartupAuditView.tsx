@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Bell, FileText, Package, Power, RotateCcw, Trash2 } from 'lucide-react';
 import type { AlertThresholds, AuditLogEntry, StartupEntry } from '../types/winpulse';
+import { APP_VERSION, MSIX_PACKAGE_ID } from '../data/constants';
 
 interface StartupAuditViewProps {
   launchAtStartup: boolean;
@@ -62,12 +63,12 @@ export function StartupAuditView({
       <section className="space-y-5 rounded-lg border border-white/[0.08] bg-[#1A1D24] p-5 lg:col-span-5">
         <div className="border-b border-white/[0.06] pb-4">
           <h1 className="text-base font-semibold text-white">
-            Startup, MSIX Identity &amp; Thresholds
+            Startup, Identity Simulation &amp; Thresholds
           </h1>
           <p className="mt-0.5 text-xs text-slate-400">
-            Detects <code className="font-mono">GetCurrentPackageFullName</code> at runtime to
-            route between <code className="font-mono">HKCU\...\Run</code> and MSIX{' '}
-            <code className="font-mono">StartupTask</code>.
+            Preview only: the native Windows app uses <code className="font-mono">GetCurrentPackageFullName</code>
+            to route between <code className="font-mono">HKCU\...\Run</code> and MSIX{' '}
+            <code className="font-mono">StartupTask</code>. This screen does not call either API.
           </p>
         </div>
 
@@ -82,8 +83,8 @@ export function StartupAuditView({
                 </p>
                 <p className="mt-0.5 font-mono text-[11px] text-slate-400">
                   {msixPackagedMode
-                    ? 'Packaged · WinPulse.Desktop_1.2.0.0_x64__8wekyb3d8bbwe'
-                    : 'Unpackaged · APPMODEL_ERROR_NO_PACKAGE (15700)'}
+                    ? `Simulated packaged · ${MSIX_PACKAGE_ID}`
+                    : 'Simulated unpackaged · no package API call'}
                 </p>
                 <p className="mt-1 text-[11px] text-slate-500">
                   {msixPackagedMode
@@ -101,7 +102,7 @@ export function StartupAuditView({
                   : 'border-white/[0.1] bg-[#222630] text-slate-300 hover:text-white'
               }`}
             >
-              {msixPackagedMode ? 'MSIX Active' : 'Switch to MSIX'}
+              {msixPackagedMode ? 'Simulate EXE' : 'Simulate MSIX'}
             </button>
           </div>
         </div>
@@ -112,17 +113,18 @@ export function StartupAuditView({
             <div className="flex items-center gap-2.5">
               <Power className="h-4 w-4 text-[#60CDFF]" aria-hidden="true" />
               <div>
-                <p className="text-xs font-semibold text-white">Launch WinPulse at Windows Startup</p>
+                <p className="text-xs font-semibold text-white">Preview Launch-at-Startup Preference</p>
                 <p className="text-[11px] text-slate-500">
                   {msixPackagedMode
-                    ? 'StartupTask · TaskId: WinPulseStartupTask'
-                    : 'HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run'}
+                    ? 'Managed by Windows Settings in the native MSIX app'
+                    : 'Preview preference only · no HKCU Run value written'}
                 </p>
               </div>
             </div>
             <input
               type="checkbox"
               checked={launchAtStartup}
+              disabled={msixPackagedMode}
               onChange={onToggleStartup}
               className="h-4 w-4 accent-[#60CDFF]"
             />
@@ -131,7 +133,7 @@ export function StartupAuditView({
           <label className="flex cursor-pointer items-center justify-between gap-3 border-t border-white/[0.06] pt-3">
             <div>
               <p className="text-xs font-medium text-slate-200">Start Minimized to System Tray</p>
-              <p className="text-[11px] text-slate-500">Appends --minimized flag on startup</p>
+              <p className="text-[11px] text-slate-500">Preview preference only; does not rewrite a startup command</p>
             </div>
             <input
               type="checkbox"
@@ -152,7 +154,7 @@ export function StartupAuditView({
               <Bell className="h-4 w-4 text-[#60CDFF]" aria-hidden="true" />
               <h2 className="text-xs font-semibold text-white">System Alert Thresholds</h2>
             </div>
-            <span className="font-mono text-[11px] text-slate-500">settings.json</span>
+            <span className="font-mono text-[11px] text-slate-500">preview localStorage · v{APP_VERSION}</span>
           </div>
 
           <div className="mt-3 grid grid-cols-3 gap-2.5">
@@ -212,7 +214,7 @@ export function StartupAuditView({
 
         <div>
           <h2 className="text-xs font-semibold text-slate-300">
-            Read-Only Startup Impact Tracker
+            Read-Only Demo Startup Impact Tracker
           </h2>
           <div className="mt-2 divide-y divide-white/[0.05]">
             {launchAtStartup && (
@@ -220,7 +222,7 @@ export function StartupAuditView({
                 <div className="min-w-0">
                   <p className="truncate text-xs font-medium text-[#60CDFF]">WinPulse</p>
                   <p className="truncate font-mono text-[11px] text-slate-500">
-                    {msixPackagedMode ? 'MSIX StartupTask' : 'HKCU'} · WinPulse.exe{' '}
+                    {msixPackagedMode ? 'Simulated MSIX StartupTask' : 'Simulated HKCU preference'} · WinPulse.exe{' '}
                     {startMinimized ? '--minimized' : ''}
                   </p>
                 </div>
@@ -260,7 +262,7 @@ export function StartupAuditView({
             <div>
               <h2 className="text-base font-semibold text-white">Audit Log</h2>
               <p className="text-xs text-slate-400">
-                Mirrors %APPDATA%\WinPulse\audit.log (5 MB rotating × 3 backups)
+                Preview audit entries; the native app writes %APPDATA%\WinPulse\audit.log (5 MB rotating × 3 backups)
               </p>
             </div>
           </div>
@@ -309,9 +311,11 @@ export function StartupAuditView({
                   className={`font-mono text-[11px] font-semibold shrink-0 ${
                     log.level === 'WARN'
                       ? 'text-[#FBBF24]'
-                      : log.level === 'ACTION'
-                        ? 'text-[#60CDFF]'
-                        : 'text-[#34D399]'
+                      : log.level === 'ERROR'
+                        ? 'text-[#F87171]'
+                        : log.level === 'ACTION'
+                          ? 'text-[#60CDFF]'
+                          : 'text-[#34D399]'
                   }`}
                 >
                   {log.category}

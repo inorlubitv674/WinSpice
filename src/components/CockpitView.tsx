@@ -25,6 +25,8 @@ import type {
   DesktopApp,
   ScanReport,
 } from '../types/winpulse';
+import { isClosableApp, protectionTierForApp } from '../utils/protection';
+import { PREVIEW_POLL_INTERVAL_MS } from '../data/constants';
 
 interface CockpitViewProps {
   cpuPct: number;
@@ -37,7 +39,7 @@ interface CockpitViewProps {
   ramPct: number;
   diskReadMbS: number;
   diskWriteMbS: number;
-  diskFreeGb: number;
+  diskFreeGb: number | null;
   cpuAlertPct: number;
   ramAlertPct: number;
   lowDiskAlertGb: number;
@@ -68,7 +70,7 @@ interface CockpitViewProps {
   lifetimeFreedMb: number;
   onScanSystem: () => void;
   onCloseRunningBrowsersAndRescan: () => void;
-  onExecuteClean: (skipRunningBrowsers: boolean) => void;
+  onExecuteClean: () => void;
 }
 
 type SortKey = 'ram' | 'name' | 'processes';
@@ -78,6 +80,10 @@ function formatSize(mb: number): string {
     return `${(mb / 1024).toFixed(2)} GB`;
   }
   return `${mb.toFixed(0)} MB`;
+}
+
+function peakText(values: number[]): string {
+  return values.length ? `${Math.max(...values).toFixed(2)} GHz` : 'n/a';
 }
 
 function Sparkline({ values }: { values: number[] }) {
@@ -154,14 +160,8 @@ export function CockpitView({
   const [expandedTargets, setExpandedTargets] = useState<Record<string, boolean>>({});
   const [coresExpanded, setCoresExpanded] = useState(false);
   const [showCleanModal, setShowCleanModal] = useState(false);
-  const [skipRunningBrowsers, setSkipRunningBrowsers] = useState(false);
   const [recycleDoubleConfirmed, setRecycleDoubleConfirmed] = useState(false);
   const [showPanicModal, setShowPanicModal] = useState(false);
-
-  const whitelistSet = useMemo(
-    () => new Set(whitelist.map((w) => w.trim().toLowerCase())),
-    [whitelist]
-  );
 
   const runningExes = useMemo(
     () => new Set(apps.map((a) => a.exeName.toLowerCase())),
@@ -184,20 +184,21 @@ export function CockpitView({
   }, [apps, searchQuery, sortBy]);
 
   const closableApps = useMemo(
-    () => apps.filter((a) => !whitelistSet.has(a.exeName.toLowerCase())),
-    [apps, whitelistSet]
+    () => apps.filter((app) => isClosableApp(app, whitelist)),
+    [apps, whitelist]
   );
 
   const protectedApps = useMemo(
-    () => apps.filter((a) => whitelistSet.has(a.exeName.toLowerCase())),
-    [apps, whitelistSet]
+    () => apps.filter((app) => !isClosableApp(app, whitelist)),
+    [apps, whitelist]
   );
 
-  const selectedTargets = useMemo(() => targets.filter((t) => t.enabled), [targets]);
-  const hasRecycleSelected = selectedTargets.some((t) => t.id === 'recycle_bin');
-  const hasAdminSelected = selectedTargets.some((t) => t.requiresAdmin);
-  const blockedSelectedBrowsers = selectedTargets.filter(
-    (t) => t.browserExe && runningExes.has(t.browserExe.toLowerCase())
+  const selectedTargets = useMemo(() => targets.filter((target) => target.enabled), [targets]);
+  const cleanTargets = scanReport?.targets ?? [];
+  const hasRecycleSelected = cleanTargets.some((target) => target.id === 'recycle_bin');
+  const hasAdminSelected = cleanTargets.some((target) => target.requiresAdmin);
+  const blockedSelectedBrowsers = cleanTargets.filter(
+    (target) => target.browserExe && runningExes.has(target.browserExe.toLowerCase())
   );
 
   const standbyGb = Math.max(0.4, (ramTotalGb - ramUsedGb) * 0.38);
@@ -209,7 +210,6 @@ export function CockpitView({
 
   const openConfirmCleanModal = () => {
     setRecycleDoubleConfirmed(false);
-    setSkipRunningBrowsers(false);
     setShowCleanModal(true);
   };
 
@@ -222,9 +222,9 @@ export function CockpitView({
             <div>
               <h1 className="text-base font-semibold text-white">System Overview</h1>
               <p className="text-xs text-slate-400">
-                1.5s polling ·{' '}
-                {msixPackagedMode ? 'MSIX Packaged (StartupTask)' : 'Standard user (asInvoker)'} ·
-                Lifetime freed{' '}
+                Demo telemetry · {(PREVIEW_POLL_INTERVAL_MS / 1000).toFixed(0)}s polling ·{' '}
+                {msixPackagedMode ? 'MSIX identity simulation' : 'Unpackaged identity simulation'} ·
+                Lifetime freed (preview){' '}
                 <span className="font-mono tabular-nums text-[#60CDFF]">
                   {formatSize(lifetimeFreedMb)}
                 </span>
@@ -265,7 +265,7 @@ export function CockpitView({
                   {[
                     cpuAlertActive ? `CPU >= ${cpuAlertPct}%` : null,
                     ramAlertActive ? `RAM >= ${ramAlertPct}%` : null,
-                    diskAlertActive ? `C:\\ free <= ${lowDiskAlertGb} GB` : null,
+                    diskAlertActive ? `System drive free <= ${lowDiskAlertGb} GB` : null,
                   ]
                     .filter(Boolean)
                     .join(' · ')}
@@ -307,7 +307,7 @@ export function CockpitView({
                 <span className="text-xs text-slate-500">
                   30s history · Peak{' '}
                   <span className="font-mono tabular-nums text-slate-300">
-                    {Math.max(...perCorePeakFreqGhz, 3.4).toFixed(2)} GHz
+                    {peakText(perCorePeakFreqGhz)}
                   </span>
                 </span>
                 <Sparkline values={cpuHistory} />
@@ -330,15 +330,15 @@ export function CockpitView({
                     <span>Per-Core Load &amp; Clock Stats</span>
                   </span>
                   <span className="font-mono text-[11px] tabular-nums text-slate-400">
-                    Avg {(perCoreFreqGhz.reduce((s, f) => s + f, 0) / Math.max(1, perCoreFreqGhz.length)).toFixed(2)} GHz · Peak {Math.max(...perCorePeakFreqGhz, 3.4).toFixed(2)} GHz
+                    Avg {(perCoreFreqGhz.reduce((s, f) => s + f, 0) / Math.max(1, perCoreFreqGhz.length)).toFixed(2)} GHz · Peak {peakText(perCorePeakFreqGhz)}
                   </span>
                 </button>
 
                 {coresExpanded && (
                   <div className="space-y-2 border-t border-white/[0.06] px-3 py-2.5">
                     {perCoreCpu.map((val, idx) => {
-                      const freq = perCoreFreqGhz[idx] ?? 3.4;
-                      const peak = perCorePeakFreqGhz[idx] ?? freq;
+                      const freq = perCoreFreqGhz[idx];
+                      const peak = perCorePeakFreqGhz[idx];
                       const highCore = val >= 80;
                       return (
                         <div key={idx} className="grid grid-cols-12 items-center gap-2 text-[11px]">
@@ -361,13 +361,13 @@ export function CockpitView({
                             {val.toFixed(0)}%
                           </span>
                           <span className="col-span-4 text-right font-mono tabular-nums text-slate-400">
-                            {freq.toFixed(2)} / <span className="text-slate-200">{peak.toFixed(2)} GHz</span>
+                            {freq === undefined ? 'n/a' : `${freq.toFixed(2)}`} / <span className="text-slate-200">{peak === undefined ? 'n/a' : `${peak.toFixed(2)} GHz`}</span>
                           </span>
                         </div>
                       );
                     })}
                     <div className="flex items-center justify-between border-t border-white/[0.05] pt-2 text-[11px] text-slate-500">
-                      <span>Base Clock: 3.40 GHz</span>
+                      <span>Demo clock values</span>
                       <span className="font-mono tabular-nums">
                         Live / Peak GHz per logical core
                       </span>
@@ -418,7 +418,7 @@ export function CockpitView({
                       }`}
                       aria-hidden="true"
                     />
-                    NVMe Disk I/O
+                    Demo Disk I/O
                   </span>
                   <span className="font-mono text-xs tabular-nums text-slate-200">
                     {diskReadMbS.toFixed(1)} MB/s R · {diskWriteMbS.toFixed(1)} MB/s W
@@ -426,14 +426,14 @@ export function CockpitView({
                 </div>
                 <div className="mt-1.5 flex items-center justify-between border-t border-white/[0.05] pt-1.5 text-[11px]">
                   <span className="text-slate-400">
-                    C:\ Free Space (alert &le; {lowDiskAlertGb.toFixed(0)} GB)
+                    System drive free (alert &le; {lowDiskAlertGb.toFixed(0)} GB)
                   </span>
                   <span
                     className={`font-mono font-semibold tabular-nums ${
                       diskAlertActive ? 'text-[#FBBF24]' : 'text-slate-200'
                     }`}
                   >
-                    {diskFreeGb.toFixed(1)} GB
+                    {diskFreeGb === null ? 'unavailable' : `${diskFreeGb.toFixed(1)} GB`}
                   </span>
                 </div>
               </div>
@@ -444,9 +444,9 @@ export function CockpitView({
         {/* Quick Actions & Context Modes */}
         <div className="flex flex-col justify-between rounded-lg border border-white/[0.08] bg-[#1A1D24] p-5 lg:col-span-5">
           <div>
-            <h2 className="text-sm font-semibold text-white">Windows Quick Actions</h2>
+            <h2 className="text-sm font-semibold text-white">Windows Quick Actions (preview only)</h2>
             <p className="mt-0.5 text-xs text-slate-400">
-              Direct OS utilities replacing fragmented Run dialogs
+              Buttons explain that the browser cannot execute Windows OS utilities
             </p>
             <div className="mt-3 grid grid-cols-3 gap-2">
               <button
@@ -534,6 +534,7 @@ export function CockpitView({
                       <input
                         type="checkbox"
                         checked={target.enabled}
+                        disabled={isScanning || isCleaning}
                         onChange={() => onToggleTarget(target.id)}
                         className="mt-0.5 h-4 w-4 rounded border-white/20 bg-[#111318] accent-[#60CDFF]"
                       />
@@ -622,8 +623,8 @@ export function CockpitView({
           <div className="mt-4 shrink-0 rounded-md border border-white/[0.07] bg-[#13161C] p-3.5">
             {!scanReport && !lastCleanSummary && (
               <p className="text-xs text-slate-400">
-                Select targets above and run <strong className="text-slate-200">Scan System</strong>{' '}
-                to preview reclaimable bytes, reparse points, and expandable file trees.
+                Select targets above and run <strong className="text-slate-200">Scan Preview</strong>{' '}
+                to preview demo estimates, reparse points, and expandable file trees. No files are inspected.
               </p>
             )}
 
@@ -631,31 +632,36 @@ export function CockpitView({
               <div className="space-y-2 text-xs">
                 <div className="flex items-center justify-between">
                   <span className="font-medium text-[#60CDFF]">
-                    Scan ready ({scanReport.scannedAt})
+                    Preview scan ready ({scanReport.scannedAt})
                   </span>
                   <span className="font-mono font-semibold tabular-nums text-white">
-                    {formatSize(scanReport.totalReclaimableMb)} reclaimable
+                    {formatSize(scanReport.totalReclaimableMb)} demo estimate
                   </span>
                 </div>
                 <p className="text-slate-400">
-                  {scanReport.totalFiles.toLocaleString()} files queued ·{' '}
-                  {scanReport.totalReparseSkipped} NTFS reparse points skipped safely
-                  {scanReport.requiresAdminClean && ' · Admin UAC worker queued'}
+                  {scanReport.totalFiles.toLocaleString()} demo files in snapshot ·{' '}
+                  {scanReport.totalReparseSkipped} demo reparse points skipped
+                  {scanReport.requiresAdminClean && ' · UAC required by native app'}
                 </p>
+                {scanReport.errors.length > 0 && (
+                  <p className="rounded border border-[#F87171]/30 bg-[#F87171]/10 p-2 text-[#FCA5A5]">
+                    Scan errors: {scanReport.errors.join('; ')}
+                  </p>
+                )}
                 {scanReport.blockedBrowsers.length > 0 && (
                   <div className="mt-2 rounded border border-[#FBBF24]/30 bg-[#FBBF24]/10 p-2.5 text-[#FDE68A]">
                     <p className="font-medium">
                       Running browsers detected: {scanReport.blockedBrowsers.join(', ')}
                     </p>
                     <p className="mt-0.5 text-[11px] text-[#FDE68A]/85">
-                      Active browser locks block cache cleanup unless closed gracefully first.
+                      Running browsers block their cache target; no partial clean or bypass is allowed.
                     </p>
                     <button
                       type="button"
                       onClick={onCloseRunningBrowsersAndRescan}
                       className="mt-2 rounded bg-[#FBBF24] px-2.5 py-1 text-[11px] font-semibold text-[#111318] hover:bg-[#FCD34D]"
                     >
-                      Close Browsers Gracefully & Rescan
+                      Rescan preview only (OS close unavailable)
                     </button>
                   </div>
                 )}
@@ -663,7 +669,7 @@ export function CockpitView({
             )}
 
             {lastCleanSummary && (
-              <div className="mt-2 flex items-start gap-2 text-xs text-[#34D399]">
+              <div className={`mt-2 flex items-start gap-2 text-xs ${lastCleanSummary.startsWith('Preview') ? 'text-[#FBBF24]' : 'text-[#34D399]'}`}>
                 <CheckCircle2 className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                 <span>{lastCleanSummary}</span>
               </div>
@@ -677,7 +683,7 @@ export function CockpitView({
               disabled={isScanning || isCleaning || selectedTargets.length === 0}
               className="flex-1 rounded-md border border-white/[0.12] bg-[#222630] px-4 py-2 text-xs font-semibold text-white transition-colors hover:bg-[#2B303D] disabled:opacity-50"
             >
-              {isScanning ? 'Scanning...' : 'Scan System'}
+              {isScanning ? 'Scanning preview...' : 'Scan Preview'}
             </button>
             <button
               type="button"
@@ -685,7 +691,7 @@ export function CockpitView({
               disabled={!scanReport || isCleaning || selectedTargets.length === 0}
               className="flex-1 rounded-md bg-[#60CDFF] px-4 py-2 text-xs font-semibold text-[#0B1117] transition-colors hover:bg-[#7DD8FF] disabled:opacity-40"
             >
-              {isCleaning ? 'Cleaning...' : 'Confirm Clean'}
+              {isCleaning ? 'Checking transaction...' : 'Confirm Preview Clean'}
             </button>
           </div>
         </div>
@@ -696,8 +702,7 @@ export function CockpitView({
             <div>
               <h2 className="text-base font-semibold text-white">Active App Manager</h2>
               <p className="text-xs text-slate-400">
-                Visible Win32 &amp; uncloaked UWP windows grouped by process · ApplicationFrameHost
-                shielded
+                Demo Win32 &amp; UWP apps · protection policy mirrors the native app; no live window enumeration here
               </p>
             </div>
             <div className="flex items-center gap-2">
@@ -770,7 +775,8 @@ export function CockpitView({
               </div>
             ) : (
               filteredApps.map((app) => {
-                const isWhitelisted = whitelistSet.has(app.exeName.toLowerCase());
+                const protectionTier = protectionTierForApp(app, whitelist);
+                const isProtected = protectionTier !== 'closable';
                 return (
                   <div
                     key={app.id}
@@ -806,22 +812,27 @@ export function CockpitView({
                         {formatSize(app.ramMb)}
                       </span>
 
-                      {isWhitelisted ? (
-                        <span className="inline-flex w-28 items-center justify-end gap-1.5 text-xs font-medium text-[#34D399]">
+                      {isProtected ? (
+                        <span
+                          title={protectionTier === 'system' ? 'Critical system, elevated, or unverified identity' : 'User safeguard whitelist'}
+                          className="inline-flex w-28 items-center justify-end gap-1.5 text-xs font-medium text-[#34D399]"
+                        >
                           <Shield className="h-3.5 w-3.5" aria-hidden="true" />
-                          <span>Protected</span>
+                          <span>{protectionTier === 'system' ? 'System' : 'Protected'}</span>
                         </span>
                       ) : app.closeState === 'closing_graceful' ? (
                         <span className="w-28 text-right text-xs text-[#60CDFF]">
-                          WM_CLOSE (3s)...
+                          Preview close...
                         </span>
+                      ) : app.closeState === 'force_terminating' ? (
+                        <span className="w-28 text-right text-xs text-[#FCA5A5]">Preview force...</span>
                       ) : app.closeState === 'awaiting_force' ? (
                         <button
                           type="button"
                           onClick={() => onForceTerminateApp(app.id)}
                           className="w-28 rounded border border-[#F87171]/50 bg-[#F87171]/15 px-2.5 py-1 text-xs font-semibold text-[#FCA5A5] hover:bg-[#F87171]/25"
                         >
-                          Force Kill
+                          Simulate Force
                         </button>
                       ) : (
                         <button
@@ -854,11 +865,11 @@ export function CockpitView({
               Confirm Cleanup Action
             </h3>
             <p className="mt-1 text-xs text-slate-400">
-              Review selected storage targets before executing file deletion.
+              Review the immutable preview snapshot. This browser cannot delete files.
             </p>
 
             <div className="mt-4 max-h-48 divide-y divide-white/[0.06] overflow-y-auto rounded-md border border-white/[0.08] bg-[#111318] px-3">
-              {selectedTargets.map((t) => (
+              {cleanTargets.map((t) => (
                 <div key={t.id} className="flex items-center justify-between py-2 text-xs">
                   <span className="text-slate-200">
                     {t.label}
@@ -877,9 +888,9 @@ export function CockpitView({
               <div className="mt-3 flex items-start gap-2 rounded-md border border-[#60CDFF]/25 bg-[#60CDFF]/10 p-2.5 text-xs text-[#BAE6FD]">
                 <Lock className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                 <span>
-                  Admin targets trigger a silent headless UAC worker (
+                  In the Windows app, admin targets use a manifest-bound headless UAC worker (
                   <code className="font-mono">--clean-elevated</code>) via{' '}
-                  <code className="font-mono">ShellExecuteW(&quot;runas&quot;)</code>.
+                  <code className="font-mono">ShellExecuteW(&quot;runas&quot;)</code>. Nothing is elevated here.
                 </span>
               </div>
             )}
@@ -889,15 +900,7 @@ export function CockpitView({
                 <p className="font-medium">
                   Running browser lock: {blockedSelectedBrowsers.map((b) => b.label).join(', ')}
                 </p>
-                <label className="mt-2 flex cursor-pointer items-center gap-2">
-                  <input
-                    type="checkbox"
-                    checked={skipRunningBrowsers}
-                    onChange={(e) => setSkipRunningBrowsers(e.target.checked)}
-                    className="h-3.5 w-3.5 accent-[#FBBF24]"
-                  />
-                  <span>Skip locked files inside running browsers instead of closing them</span>
-                </label>
+                <p className="mt-2 text-[11px]">The target is blocked. There is no partial-clean or locked-file bypass.</p>
               </div>
             )}
 
@@ -934,11 +937,11 @@ export function CockpitView({
                 disabled={hasRecycleSelected && !recycleDoubleConfirmed}
                 onClick={() => {
                   setShowCleanModal(false);
-                  onExecuteClean(skipRunningBrowsers);
+                  onExecuteClean();
                 }}
                 className="rounded-md bg-[#60CDFF] px-4 py-2 text-xs font-semibold text-[#0B1117] hover:bg-[#7DD8FF] disabled:opacity-40"
               >
-                Execute Clean
+                Validate Preview Transaction
               </button>
             </div>
           </div>
@@ -961,9 +964,8 @@ export function CockpitView({
                   Confirm Close All Non-Protected Apps
                 </h3>
                 <p className="mt-1 text-xs text-slate-300">
-                  WinPulse will send graceful <code className="font-mono">WM_CLOSE</code> requests
-                  with a 3-second grace window. Unsaved changes in open applications may be lost if
-                  forced to close later.
+                  Preview simulation only: no <code className="font-mono">WM_CLOSE</code> request is sent.
+                  The native Windows app uses a 3-second grace window and verified process identities.
                 </p>
               </div>
             </div>
@@ -1013,7 +1015,7 @@ export function CockpitView({
                 className="inline-flex items-center gap-1.5 rounded-md bg-[#F87171] px-4 py-2 text-xs font-semibold text-[#111318] hover:bg-[#FCA5A5]"
               >
                 <Terminal className="h-3.5 w-3.5" aria-hidden="true" />
-                Send WM_CLOSE to {closableApps.length} Apps
+                Simulate WM_CLOSE for {closableApps.length} Apps
               </button>
             </div>
           </div>
