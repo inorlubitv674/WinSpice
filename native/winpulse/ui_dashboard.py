@@ -406,16 +406,25 @@ class WinPulseDashboard(QMainWindow):
         main_layout.setSpacing(14)
 
         nav_bar = QHBoxLayout()
+        nav_bar.setSpacing(8)
         brand = QLabel("WinPulse")
         brand.setObjectName("TitleHeading")
+        subtitle = QLabel("System monitor & PC cleaner")
+        subtitle.setObjectName("SubtitleHeading")
         nav_bar.addWidget(brand)
+        nav_bar.addWidget(subtitle)
         nav_bar.addStretch()
 
         self.stack = QStackedWidget()
-        for idx, title in enumerate(["Cockpit", "Safeguards", "Startup & Alerts", "Audit Log"]):
+        self.nav_buttons: list[QPushButton] = []
+        for idx, title in enumerate(["Processes", "Safeguards", "Startup & alerts", "Audit log"]):
             btn = QPushButton(title)
+            btn.setObjectName("NavButton")
+            btn.setCheckable(True)
             btn.clicked.connect(lambda _=False, i=idx: self._switch_tab(i))
+            self.nav_buttons.append(btn)
             nav_bar.addWidget(btn)
+        self.nav_buttons[0].setChecked(True)
         main_layout.addLayout(nav_bar)
 
         self._build_cockpit_page()
@@ -432,6 +441,8 @@ class WinPulseDashboard(QMainWindow):
 
     def _switch_tab(self, index: int) -> None:
         self.stack.setCurrentIndex(index)
+        for button_index, button in enumerate(self.nav_buttons):
+            button.setChecked(button_index == index)
         if index == 3:
             self._refresh_audit_log()
 
