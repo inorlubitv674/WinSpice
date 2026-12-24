@@ -27,20 +27,20 @@ const MODE_CARDS: {
   {
     id: 'focus',
     title: 'Focus / Gaming Mode',
-    summary: 'Closes browsers & chat apps while shielding audio, terminals & core tools.',
-    detail: 'Targets: chrome.exe, msedge.exe, Discord.exe, ms-teams.exe',
+    summary: 'Native app requests graceful close for browsers/chat; preview simulates only.',
+    detail: 'Targets: chrome.exe, msedge.exe, Discord.exe, ms-teams.exe · system/whitelist shields retained',
   },
   {
     id: 'meeting',
     title: 'Meeting Mode',
-    summary: 'Temporarily shields Teams & browsers while closing heavy media/background distractions.',
-    detail: 'Protects: ms-teams.exe, chrome.exe, msedge.exe · Closes: Spotify.exe',
+    summary: 'Shields Teams, Chrome, and Edge without closing media or other apps.',
+    detail: 'Protects: ms-teams.exe, chrome.exe, msedge.exe · no Spotify termination',
   },
   {
     id: 'dev',
     title: 'Developer Reset',
-    summary: 'Protects VS Code & Windows Terminal while queuing Temp + Browser caches for clean.',
-    detail: 'Protects: Code.exe, WindowsTerminal.exe · Pre-selects dev/temp targets',
+    summary: 'Queues User Temp and Developer Caches for a later native scan.',
+    detail: 'Pre-selects: user_temp, dev_caches · no deletion in preview',
   },
 ];
 
@@ -222,7 +222,7 @@ export function TrayModesView({
                   onClick={onCloseTopHog}
                   className="mt-2 w-full rounded bg-[#FBBF24] px-2.5 py-1.5 text-[11px] font-semibold text-[#111318] hover:bg-[#FCD34D]"
                 >
-                  Close Top Hog ({topHogApp.displayName})
+                  Simulate Close Top Hog ({topHogApp.displayName})
                 </button>
               </div>
             )}
@@ -251,7 +251,7 @@ export function TrayModesView({
             </div>
 
             <label className="mt-3 flex cursor-pointer items-center justify-between border-t border-white/[0.06] pt-2.5 text-xs text-slate-300">
-              <span>Launch at Windows Startup</span>
+              <span>Preview startup preference (not applied)</span>
               <input
                 type="checkbox"
                 checked={launchAtStartup}

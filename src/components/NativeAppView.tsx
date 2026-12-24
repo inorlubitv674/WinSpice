@@ -2,6 +2,7 @@ import { useMemo, useState } from 'react';
 import { Check, Copy, Download, FileCode2, FolderCheck } from 'lucide-react';
 import type { NativeFile } from '../native/types';
 import { ALL_NATIVE_FILES } from '../native/zipExporter';
+import { APP_VERSION } from '../data/constants';
 
 interface NativeAppViewProps {
   onDownloadBundle: () => void;
@@ -42,20 +43,38 @@ export function NativeAppView({ onDownloadBundle, downloading }: NativeAppViewPr
             Native Windows Application (Python + PyQt6 + MSIX)
           </h1>
           <p className="mt-1 text-xs text-slate-400">
-            Win 10 (1903+) &amp; Win 11 (Mica) · Full MSIX + External Location sparse package +
-            Inno Setup + generated WinPulse.ico · PyInstaller onedir (~1s cold boot)
+            Win 10 (1903+) &amp; Win 11 · v{APP_VERSION} · MSIX + Inno Setup + PyInstaller sources.
+            The standalone launcher is a native monitor; the full PyQt6 suite needs the installed Python dependencies. Browser preview actions remain simulated.
           </p>
         </div>
 
-        <button
-          type="button"
-          onClick={onDownloadBundle}
-          disabled={downloading}
-          className="inline-flex items-center gap-2 rounded-md bg-[#60CDFF] px-4 py-2 text-xs font-semibold text-[#0B1117] hover:bg-[#7DD8FF] disabled:opacity-60"
-        >
-          <Download className="h-3.5 w-3.5" aria-hidden="true" />
-          {downloading ? 'Preparing ZIP...' : 'Download Complete Windows Suite (.zip)'}
-        </button>
+        <div className="flex flex-wrap gap-2">
+          <a
+            href="/WinPulse.exe"
+            download
+            className="inline-flex items-center gap-2 rounded-md border border-white/[0.14] px-4 py-2 text-xs font-semibold text-slate-200 hover:bg-white/[0.06]"
+          >
+            <Download className="h-3.5 w-3.5" aria-hidden="true" />
+            Native Launcher (.exe)
+          </a>
+          <a
+            href="/WinPulse-Setup.exe"
+            download
+            className="inline-flex items-center gap-2 rounded-md border border-[#60CDFF]/40 px-4 py-2 text-xs font-semibold text-[#60CDFF] hover:bg-[#60CDFF]/10"
+          >
+            <Download className="h-3.5 w-3.5" aria-hidden="true" />
+            Download Windows Installer (.exe)
+          </a>
+          <button
+            type="button"
+            onClick={onDownloadBundle}
+            disabled={downloading}
+            className="inline-flex items-center gap-2 rounded-md bg-[#60CDFF] px-4 py-2 text-xs font-semibold text-[#0B1117] hover:bg-[#7DD8FF] disabled:opacity-60"
+          >
+            <Download className="h-3.5 w-3.5" aria-hidden="true" />
+            {downloading ? 'Preparing ZIP...' : 'Download Native Source (.zip)'}
+          </button>
+        </div>
       </section>
 
       {/* Code Inspector */}
